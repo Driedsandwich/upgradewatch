@@ -1,0 +1,19 @@
+#!/usr/bin/env node
+import { json, message, openReader } from '../app/chain.ts';
+import { measure } from '../app/measure.ts';
+
+try {
+  const [command, hash, ...extra] = process.argv.slice(2);
+  if (command === '--help' && !hash) {
+    console.log('Usage: upgradewatch status | upgradewatch measure UPGRADE_TX_HASH');
+  } else if (command === 'status' && !hash) {
+    console.log(json(await (await openReader()).status()));
+  } else if (command === 'measure' && /^0x[0-9a-fA-F]{64}$/.test(hash ?? '') && !extra.length) {
+    console.log(json(await measure(await openReader(), hash)));
+  } else {
+    throw new Error('Usage: upgradewatch status | upgradewatch measure UPGRADE_TX_HASH');
+  }
+} catch (error) {
+  console.error(message(error));
+  process.exitCode = 1;
+}

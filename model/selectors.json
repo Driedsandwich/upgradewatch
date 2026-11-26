@@ -1,0 +1,12 @@
+{
+  "0x1334becc": "hasPosition(address)",
+  "0x13af4035": "setOwner(address)",
+  "0x3659cfe6": "upgradeTo(address)",
+  "0x715018a6": "renounceOwnership()",
+  "0x79ba5097": "acceptOwnership()",
+  "0x853828b6": "withdrawAll()",
+  "0x8da5cb5b": "owner()",
+  "0xa63992aa": "sweepDemoCredits()",
+  "0xb6b55f25": "deposit(uint256)",
+  "0xf2fde38b": "transferOwnership(address)"
+}

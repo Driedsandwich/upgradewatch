@@ -1,0 +1,27 @@
+{
+  "name": "upgradewatch",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "test": "node --test app/*.test.ts",
+    "mcp": "node app/mcp.ts",
+    "review": "node app/reviewer.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "viem": "2.58.6",
+    "zod": "4.6.7"
+  },
+  "bin": {
+    "upgradewatch": "bin/upgradewatch"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3"
+  }
+}

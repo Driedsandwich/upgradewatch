@@ -1,0 +1,25 @@
+[profile.default]
+fs_permissions = [{ access = "read", path = "./config" }]
+src = "src"
+test = "test"
+script = "script"
+solc = ".tmp/solc-0.8.28"
+optimizer = true
+optimizer_runs = 1
+via_ir = true
+evm_version = "paris"
+cbor_metadata = false
+bytecode_hash = "none"
+remappings = [
+    "reactive-lib/=lib/reactive-lib/src/",
+    "forge-std/=lib/reactive-lib/lib/forge-std/src/"
+]
+
+[invariant]
+runs = 128
+depth = 32
+fail_on_revert = true
+
+[rpc_endpoints]
+base_sepolia = "${BASE_SEPOLIA_RPC_URL}"
+lasna = "${LASNA_RPC_URL}"
