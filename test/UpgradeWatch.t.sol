@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {console2} from "forge-std/console2.sol";
-import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
-import {IPayer} from "reactive-lib/interfaces/IPayer.sol";
+import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
+import {AbstractPayer} from "@reactive/src/base/AbstractPayer.sol";
+import {IReactive} from "@reactive/src/interfaces/IReactive.sol";
+import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
+import {IPayer} from "@reactive/src/interfaces/IPayer.sol";
+import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
 import {DepositManager} from "../src/DepositManager.sol";
 import {DemoCredits, VaultProxy, VaultV1, VaultV2, VaultV3} from "../src/Vault.sol";
 import {VerdictRegistry} from "../src/VerdictRegistry.sol";
@@ -22,10 +26,17 @@ abstract contract MockBilling {
     error OutstandingDebt();
 
     mapping(address => uint256) public debt;
+    mapping(address => uint256) public reserves;
 
     receive() external payable {
         require(msg.value <= debt[msg.sender], "overpayment");
         debt[msg.sender] -= msg.value;
+    }
+
+    function depositTo(address beneficiary) external payable {
+        uint256 covered = msg.value < debt[beneficiary] ? msg.value : debt[beneficiary];
+        debt[beneficiary] -= covered;
+        reserves[beneficiary] += msg.value - covered;
     }
 
     function setDebt(address beneficiary, uint256 amount) external {
@@ -44,7 +55,9 @@ contract MockSystem is MockBilling {
         uint256[4] topics;
     }
 
+    uint256 private constant IGNORE = 0xa65f96fc951c35ead38878e0f0b7a3c744a6f5ccc1476b313353ce31712313ad;
     mapping(address => Subscription[]) private subscriptions;
+    mapping(address => ISystemContract.CallbackConfiguration_V_1_0[]) private requests;
 
     function subscribe(uint256 chain, address emitter, uint256 topic0, uint256 topic1, uint256 topic2, uint256 topic3)
         external
@@ -52,13 +65,64 @@ contract MockSystem is MockBilling {
         subscriptions[msg.sender].push(Subscription(chain, emitter, [topic0, topic1, topic2, topic3]));
     }
 
+    function unsubscribe(uint256 chain, address emitter, uint256 topic0, uint256 topic1, uint256 topic2, uint256 topic3)
+        external
+    {
+        Subscription[] storage active = subscriptions[msg.sender];
+        for (uint256 i; i < active.length; ++i) {
+            Subscription storage filter = active[i];
+            if (
+                filter.chain == chain && filter.emitter == emitter && filter.topics[0] == topic0
+                    && filter.topics[1] == topic1 && filter.topics[2] == topic2 && filter.topics[3] == topic3
+            ) {
+                active[i] = active[active.length - 1];
+                active.pop();
+                return;
+            }
+        }
+    }
+
     function filters(address subscriber) external view returns (Subscription[] memory) {
         return subscriptions[subscriber];
     }
 
-    function dispatch(address subscriber, IReactive reactiveVm, IReactive.LogRecord calldata log) external {
+    function requestCallbackV_1_0(ISystemContract.CallbackConfiguration_V_1_0 calldata config) external {
+        require(config.gasLimit >= 100_000, "callback gas limit");
+        requests[msg.sender].push(config);
+    }
+
+    function requestCount(address sender) external view returns (uint256) {
+        return requests[sender].length;
+    }
+
+    function requestAt(address sender, uint256 index)
+        external
+        view
+        returns (ISystemContract.CallbackConfiguration_V_1_0 memory)
+    {
+        return requests[sender][index];
+    }
+
+    function dispatch(address subscriber, IReactive.LogRecord calldata log) external returns (uint256 used) {
         _requirePaid(subscriber);
-        reactiveVm.react(log);
+        Subscription[] storage active = subscriptions[subscriber];
+        uint256[4] memory topics = [log.topic0, log.topic1, log.topic2, log.topic3];
+        for (uint256 i; i < active.length; ++i) {
+            Subscription storage filter = active[i];
+            if (filter.chain != log.chainId || filter.emitter != log.contractAddress) continue;
+            bool matches = true;
+            for (uint256 k; k < topics.length; ++k) {
+                if (filter.topics[k] != IGNORE && filter.topics[k] != topics[k]) {
+                    matches = false;
+                    break;
+                }
+            }
+            if (matches) {
+                uint256 beforeCall = gasleft();
+                IReactive(payable(subscriber)).react(log);
+                return beforeCall - gasleft();
+            }
+        }
     }
 }
 
@@ -71,15 +135,20 @@ contract MockCallbackProxy is MockBilling {
         overhead = fixedOverhead;
     }
 
-    function deliver(address destination, uint64 gasLimit, bytes memory payload, address rvmId)
-        external
+    function deliverRequest(MockSystem system, address sender, uint256 index) external returns (uint256) {
+        ISystemContract.CallbackConfiguration_V_1_0 memory config = system.requestAt(sender, index);
+        return deliver(config.recipient, config.gasLimit, config.payload, sender);
+    }
+
+    function deliver(address destination, uint64 gasLimit, bytes memory payload, address sender)
+        public
         returns (uint256 used)
     {
         _requirePaid(destination);
         require(gasLimit > overhead && payload.length >= 36, "invalid callback");
         uint256 forwarded = gasLimit - overhead;
         assembly ("memory-safe") {
-            mstore(add(payload, 36), rvmId)
+            mstore(add(payload, 36), and(sender, 0xffffffffffffffffffffffffffffffffffffffff))
         }
         uint256 beforeCall = gasleft();
         (bool ok, bytes memory result) = destination.call{gas: forwarded}(payload);
@@ -89,8 +158,12 @@ contract MockCallbackProxy is MockBilling {
                 revert(add(result, 32), mload(result))
             }
         }
-        debt[destination] = DELIVERY_FEE;
-        IPayer(payable(destination)).pay(DELIVERY_FEE);
+        if (reserves[destination] >= DELIVERY_FEE) {
+            reserves[destination] -= DELIVERY_FEE;
+        } else {
+            debt[destination] = DELIVERY_FEE;
+            IPayer(payable(destination)).pay(DELIVERY_FEE);
+        }
         feesCollected += DELIVERY_FEE;
     }
 }
@@ -103,7 +176,7 @@ abstract contract Fixture is Test {
     VmGas internal constant GAS_VM = VmGas(address(uint160(uint256(keccak256("hevm cheat code")))));
     uint256 internal constant CHAIN = 84532;
     uint64 internal constant CALLBACK_GAS = 1_000_000;
-    address internal constant SERVICE = 0x0000000000000000000000000000000000fffFfF;
+    address internal constant SYSTEM = 0x8888888888888888888888888888888888888888;
     address internal constant CALLBACK_PROXY = 0x476F44b11F5C942c58f4c8E3d0300E5710743585;
     address internal constant ADMIN = address(0xA11CE);
     address internal constant REVIEWER = address(0xB0B);
@@ -112,16 +185,15 @@ abstract contract Fixture is Test {
     uint256 internal constant START = 100;
     bytes32 internal constant UPGRADED = keccak256("Upgraded(address)");
     bytes32 internal constant VERDICT = keccak256("Verdict(address,bool,uint16)");
-    bytes32 internal constant CALLBACK = keccak256("Callback(uint256,address,uint64,bytes)");
     bytes32 internal constant REVIEW = keccak256("reviewRequested(address,uint256,bytes32)");
+    bytes32 internal constant REENTRY = keccak256("ReentryRequested(address,uint256,bytes32,uint256)");
     uint256 internal constant IGNORE = 0xa65f96fc951c35ead38878e0f0b7a3c744a6f5ccc1476b313353ce31712313ad;
 
     DemoCredits internal credits;
     VaultProxy internal vault;
     VerdictRegistry internal registry;
     DepositManager internal manager;
-    UpgradeWatchReactive internal network;
-    UpgradeWatchReactive internal reactVm;
+    UpgradeWatchReactive internal reactive;
     MockSystem internal system;
     MockCallbackProxy internal callbackProxy;
     address internal v1;
@@ -139,13 +211,13 @@ abstract contract Fixture is Test {
         vm.etch(CALLBACK_PROXY, address(new MockCallbackProxy()).code);
         callbackProxy = MockCallbackProxy(payable(CALLBACK_PROXY));
         callbackProxy.setOverhead(75_000);
-        manager =
-            new DepositManager{value: 1 ether}(vault, credits, registry, address(callbackProxy), address(this), v2);
-        reactVm = new UpgradeWatchReactive(address(vault), address(registry), address(manager), START);
-        vm.etch(SERVICE, address(new MockSystem()).code);
-        system = MockSystem(payable(SERVICE));
-        network = new UpgradeWatchReactive(address(vault), address(registry), address(manager), START);
-        network.registerSubscriptions();
+        vm.etch(SYSTEM, address(new MockSystem()).code);
+        system = MockSystem(payable(SYSTEM));
+        reactive = new UpgradeWatchReactive(address(vault), address(registry), START);
+        manager = new DepositManager{value: 1 ether}(
+            vault, credits, registry, IPayable(payable(CALLBACK_PROXY)), address(reactive), address(this), v2
+        );
+        reactive.setDestination(address(manager));
         credits.approve(address(manager), AMOUNT);
         manager.seed(AMOUNT);
     }
@@ -181,43 +253,54 @@ abstract contract Fixture is Test {
     function _record(Vm.Log memory log) internal view returns (IReactive.LogRecord memory) {
         uint256 height = vm.getBlockNumber();
         return IReactive.LogRecord({
-            chain_id: CHAIN,
-            _contract: log.emitter,
-            topic_0: uint256(log.topics[0]),
-            topic_1: uint256(log.topics[1]),
-            topic_2: 0,
-            topic_3: 0,
+            chainId: CHAIN,
+            contractAddress: log.emitter,
+            topic0: uint256(log.topics[0]),
+            topic1: uint256(log.topics[1]),
+            topic2: 0,
+            topic3: 0,
             data: log.data,
-            block_number: height,
-            op_code: 0,
-            block_hash: 1,
-            tx_hash: uint256(keccak256(abi.encode(height, log.emitter))),
-            log_index: 0
+            blockNumber: height,
+            opCode: log.topics.length,
+            blockHash: 1,
+            txHash: uint256(keccak256(abi.encode(height, log.emitter))),
+            logIndex: 0
         });
     }
 
-    function _react(IReactive.LogRecord memory log) internal returns (Vm.Log[] memory logs, uint256 used) {
-        vm.recordLogs();
-        GAS_VM.cool(address(reactVm));
-        uint256 beforeCall = gasleft();
-        reactVm.react(log);
-        used = beforeCall - gasleft();
-        logs = vm.getRecordedLogs();
+    function _react(IReactive.LogRecord memory log) internal returns (bytes memory payload, uint256 used) {
+        uint256 index = system.requestCount(address(reactive));
+        GAS_VM.cool(address(reactive));
+        used = system.dispatch(address(reactive), log);
+        payload = _newPayload(index);
     }
 
-    function _payload(Vm.Log memory log) internal view returns (bytes memory) {
-        assertEq(log.emitter, address(reactVm));
-        assertEq(log.topics.length, 4);
-        assertEq(log.topics[0], CALLBACK);
-        assertEq(uint256(log.topics[1]), CHAIN);
-        assertEq(address(uint160(uint256(log.topics[2]))), address(manager));
-        assertEq(uint256(log.topics[3]), CALLBACK_GAS);
-        return abi.decode(log.data, (bytes));
+    function _reactWithoutFilter(IReactive.LogRecord memory log) internal returns (bytes memory) {
+        uint256 index = system.requestCount(address(reactive));
+        vm.prank(SYSTEM);
+        reactive.react(log);
+        return _newPayload(index);
+    }
+
+    function _newPayload(uint256 index) private view returns (bytes memory) {
+        uint256 count = system.requestCount(address(reactive));
+        if (count == index) return "";
+        assertEq(count, index + 1);
+        ISystemContract.CallbackConfiguration_V_1_0 memory request = system.requestAt(address(reactive), index);
+        assertEq(request.chainId, CHAIN);
+        assertEq(request.recipient, address(manager));
+        assertEq(request.gasLimit, CALLBACK_GAS);
+        return request.payload;
     }
 
     function _deliver(bytes memory payload) internal returns (uint256) {
         _coolTargets();
-        return callbackProxy.deliver(address(manager), CALLBACK_GAS, payload, address(this));
+        return callbackProxy.deliver(address(manager), CALLBACK_GAS, payload, address(reactive));
+    }
+
+    function _deliverRequest(uint256 index) internal returns (uint256) {
+        _coolTargets();
+        return callbackProxy.deliverRequest(system, address(reactive), index);
     }
 
     function _coolTargets() internal {
@@ -229,9 +312,8 @@ abstract contract Fixture is Test {
     }
 
     function _exit(address implementation) internal returns (uint256) {
-        (Vm.Log[] memory logs,) = _react(_upgrade(implementation));
-        assertEq(logs.length, 2);
-        return _deliver(_payload(logs[0]));
+        (bytes memory payload,) = _react(_upgrade(implementation));
+        return _deliver(payload);
     }
 
     function _reenterData(address implementation, uint256 upgradeBlock, uint256 verdictBlock)
@@ -248,8 +330,8 @@ abstract contract Fixture is Test {
 }
 
 contract UpgradeWatchTest is Fixture {
-    function testSubscriptionsAreExactAndOnlyOnNetworkInstance() public view {
-        MockSystem.Subscription[] memory filters = system.filters(address(network));
+    function testConstructorRegistersExactOmniSubscriptions() public view {
+        MockSystem.Subscription[] memory filters = system.filters(address(reactive));
         assertEq(filters.length, 2);
         assertEq(filters[0].emitter, address(vault));
         assertEq(filters[1].emitter, address(registry));
@@ -259,33 +341,37 @@ contract UpgradeWatchTest is Fixture {
             assertEq(filters[i].chain, CHAIN);
             for (uint256 k = 1; k < 4; ++k) assertEq(filters[i].topics[k], IGNORE);
         }
-        assertEq(system.filters(address(reactVm)).length, 0);
+    }
+
+    function testMockUnsubscribeRequiresAllSixFields() public {
+        vm.startPrank(address(reactive));
+        system.unsubscribe(CHAIN, address(vault), uint256(UPGRADED), IGNORE, IGNORE, 0);
+        assertEq(system.filters(address(reactive)).length, 2);
+        system.unsubscribe(CHAIN, address(vault), uint256(UPGRADED), IGNORE, IGNORE, IGNORE);
+        vm.stopPrank();
+        assertEq(system.filters(address(reactive)).length, 1);
+        (bytes memory payload,) = _react(_upgrade(v2));
+        assertEq(payload.length, 0);
     }
 
     function testReactiveDeploymentUnderLocalGasBudget() public {
-        GAS_VM.cool(SERVICE);
+        GAS_VM.cool(SYSTEM);
         uint256 beforeCreate = gasleft();
-        UpgradeWatchReactive instance =
-            new UpgradeWatchReactive(address(vault), address(registry), address(manager), START);
+        UpgradeWatchReactive instance = new UpgradeWatchReactive(address(vault), address(registry), START);
         uint256 creationGas = beforeCreate - gasleft();
-        assertEq(system.filters(address(instance)).length, 0);
-        uint256 beforeRegister = gasleft();
-        instance.registerSubscriptions();
-        uint256 registrationGas = beforeRegister - gasleft() + 21_064;
         assertEq(system.filters(address(instance)).length, 2);
-        assertLt(registrationGas, 900_000);
-        console2.log("Gas: local subscription registration including calldata estimate", registrationGas);
 
         bytes memory creationInput = abi.encodePacked(
-            type(UpgradeWatchReactive).creationCode,
-            abi.encode(address(vault), address(registry), address(manager), START)
+            type(UpgradeWatchReactive).creationCode, abi.encode(address(vault), address(registry), START)
         );
         uint256 intrinsic = 21_000;
         for (uint256 i; i < creationInput.length; ++i) {
             intrinsic += creationInput[i] == 0 ? 4 : 16;
         }
-        assertLt(creationGas + intrinsic, 900_000);
-        console2.log("Gas: local reactive deployment including calldata estimate", creationGas + intrinsic);
+        // The 900,000 cap applies to reactive transactions (react), not to deployments.
+        // Lasna accepted reactive deployments of 1,760,347 and 1,968,493 gas on 2026-11-29 (UTC).
+        assertLt(creationGas + intrinsic, 3_000_000);
+        console2.log("Gas: local reactive deployment including subscriptions and intrinsic estimate", creationGas + intrinsic);
     }
 
     function testDepositorCanClaimExitedCredits() public {
@@ -298,79 +384,93 @@ contract UpgradeWatchTest is Fixture {
         assertEq(credits.balanceOf(address(manager)), 60);
 
         _exit(v2);
-        (Vm.Log[] memory logs,) = _react(_verdict(v2, true, 9_000));
-        _deliver(_payload(logs[0]));
+        (bytes memory payload,) = _react(_verdict(v2, true, 9_000));
+        _deliver(payload);
         assertEq(_position(), 60);
         assertEq(credits.balanceOf(address(this)), 41);
     }
 
-    function testRegistrationRequiresDeployerAndNetworkInstance() public {
-        UpgradeWatchReactive instance =
-            new UpgradeWatchReactive(address(vault), address(registry), address(manager), START);
-        vm.expectRevert(UpgradeWatchReactive.RegistrationUnavailable.selector);
+    function testOnlyOwnerCanSetDestinationAndPreSetupLogsDoNotAdvanceState() public {
+        UpgradeWatchReactive instance = new UpgradeWatchReactive(address(vault), address(registry), START);
+        vm.expectRevert(UpgradeWatchReactive.UnauthorizedOwner.selector);
         vm.prank(OUTSIDER);
-        instance.registerSubscriptions();
-        instance.registerSubscriptions();
-        vm.expectRevert(UpgradeWatchReactive.RegistrationUnavailable.selector);
-        instance.registerSubscriptions();
-        vm.expectRevert(bytes("Reactive Network only"));
-        reactVm.registerSubscriptions();
+        instance.setDestination(address(manager));
+        vm.expectRevert(UpgradeWatchReactive.InvalidSetup.selector);
+        instance.setDestination(address(0));
+
+        IReactive.LogRecord memory upgrade = _upgrade(v2);
+        system.dispatch(address(instance), upgrade);
+        assertEq(system.requestCount(address(instance)), 0);
+
+        instance.setDestination(address(manager));
+        system.dispatch(address(instance), upgrade);
+        assertEq(system.requestCount(address(instance)), 1);
     }
 
     function testHappyPathV2AndGas() public {
         IReactive.LogRecord memory upgrade = _upgrade(v2);
-        (Vm.Log[] memory logs, uint256 upgradeGas) = _react(upgrade);
-        assertEq(logs.length, 2);
-        assertEq(logs[1].topics[0], REVIEW);
-        assertEq(address(uint160(uint256(logs[1].topics[1]))), v2);
-        assertEq(uint256(logs[1].topics[2]), upgrade.block_number);
-        assertEq(uint256(logs[1].topics[3]), upgrade.tx_hash);
-        bytes memory exitCall = _payload(logs[0]);
-        assertEq(exitCall, abi.encodeCall(DepositManager.exit, (address(0), v2, upgrade.block_number)));
+        vm.recordLogs();
+        (bytes memory exitCall, uint256 upgradeGas) = _react(upgrade);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(logs.length, 1);
+        assertEq(logs[0].emitter, address(reactive));
+        assertEq(logs[0].topics[0], REVIEW);
+        assertEq(address(uint160(uint256(logs[0].topics[1]))), v2);
+        assertEq(uint256(logs[0].topics[2]), upgrade.blockNumber);
+        assertEq(uint256(logs[0].topics[3]), upgrade.txHash);
+        assertEq(exitCall, abi.encodeCall(DepositManager.exit, (address(0), v2, upgrade.blockNumber)));
 
-        uint256 exitGas = _deliver(exitCall);
-        assertEq(manager.exitedUpgradeBlock(), upgrade.block_number);
+        uint256 exitGas = _deliverRequest(0);
+        assertEq(manager.exitedUpgradeBlock(), upgrade.blockNumber);
         assertEq(_position(), 0);
         assertEq(credits.balanceOf(address(manager)), AMOUNT);
 
         IReactive.LogRecord memory verdict = _verdict(v2, true, 8_000);
-        (Vm.Log[] memory verdictLogs, uint256 verdictGas) = _react(verdict);
-        assertEq(verdictLogs.length, 1);
-        bytes memory reenterCall = _payload(verdictLogs[0]);
-        assertEq(reenterCall, _reenterData(v2, upgrade.block_number, verdict.block_number));
+        vm.recordLogs();
+        (bytes memory reenterCall, uint256 verdictGas) = _react(verdict);
+        logs = vm.getRecordedLogs();
+        assertEq(logs.length, 1);
+        assertEq(logs[0].emitter, address(reactive));
+        assertEq(logs[0].topics[0], REENTRY);
+        assertEq(address(uint160(uint256(logs[0].topics[1]))), v2);
+        assertEq(uint256(logs[0].topics[2]), upgrade.blockNumber);
+        assertEq(uint256(logs[0].topics[3]), verdict.txHash);
+        assertEq(abi.decode(logs[0].data, (uint256)), verdict.blockNumber);
+        assertEq(reenterCall, _reenterData(v2, upgrade.blockNumber, verdict.blockNumber));
 
-        uint256 reenterGas = _deliver(reenterCall);
+        uint256 reenterGas = _deliverRequest(1);
         assertEq(_position(), AMOUNT);
         assertEq(credits.balanceOf(address(manager)), 0);
-        assertEq(manager.reenteredUpgradeBlock(), upgrade.block_number);
+        assertEq(manager.reenteredUpgradeBlock(), upgrade.blockNumber);
         assertEq(credits.allowance(address(manager), address(vault)), 0);
         assertEq(callbackProxy.feesCollected(), 2 * callbackProxy.DELIVERY_FEE());
         assertEq(address(callbackProxy).balance, callbackProxy.feesCollected());
         assertEq(address(manager).balance, 1 ether - callbackProxy.feesCollected());
         assertEq(callbackProxy.debt(address(manager)), 0);
+        assertLt(upgradeGas, 900_000);
+        assertLt(verdictGas, 900_000);
 
         console2.log("Gas: react(Upgraded) external call", upgradeGas);
         console2.log("Gas: exit callback target call", exitGas);
         console2.log("Gas: react(Verdict) external call", verdictGas);
         console2.log("Gas: reenter callback target call", reenterGas);
 
-        _deliver(exitCall);
-        _deliver(reenterCall);
+        _deliverRequest(0);
+        _deliverRequest(1);
         assertEq(_position(), AMOUNT);
-        (logs,) = _react(verdict);
-        assertEq(logs.length, 0);
+        (bytes memory duplicate,) = _react(verdict);
+        assertEq(duplicate.length, 0);
     }
 
     function testCallbackOverheadBreaksOldReentryBudget() public {
         _exit(v2);
         uint256 epoch = vault.lastUpgradeBlock();
-        (Vm.Log[] memory logs,) = _react(_verdict(v2, true, 9_000));
-        bytes memory payload = _payload(logs[0]);
+        (bytes memory payload,) = _react(_verdict(v2, true, 9_000));
 
         callbackProxy.setOverhead(75_000);
         _coolTargets();
         vm.expectRevert(bytes(""));
-        callbackProxy.deliver(address(manager), 200_000, payload, address(this));
+        callbackProxy.deliver(address(manager), 200_000, payload, address(reactive));
         assertEq(manager.reenteredUpgradeBlock(), 0);
         assertEq(credits.balanceOf(address(manager)), AMOUNT);
         assertEq(callbackProxy.feesCollected(), callbackProxy.DELIVERY_FEE());
@@ -378,7 +478,7 @@ contract UpgradeWatchTest is Fixture {
         uint256 snapshot = GAS_VM.snapshotState();
         callbackProxy.setOverhead(0);
         _coolTargets();
-        callbackProxy.deliver(address(manager), 200_000, payload, address(this));
+        callbackProxy.deliver(address(manager), 200_000, payload, address(reactive));
         assertEq(manager.reenteredUpgradeBlock(), epoch);
         assertTrue(GAS_VM.revertToState(snapshot));
 
@@ -388,13 +488,12 @@ contract UpgradeWatchTest is Fixture {
     }
 
     function testOnlyDepositorCanRecoverMissedExitAndReentry() public {
-        (Vm.Log[] memory logs,) = _react(_upgrade(v2));
+        (bytes memory payload,) = _react(_upgrade(v2));
         uint256 epoch = vault.lastUpgradeBlock();
-        bytes memory payload = _payload(logs[0]);
         callbackProxy.setOverhead(950_000);
         _coolTargets();
         vm.expectRevert(bytes(""));
-        callbackProxy.deliver(address(manager), CALLBACK_GAS, payload, address(this));
+        callbackProxy.deliver(address(manager), CALLBACK_GAS, payload, address(reactive));
         assertEq(manager.exitedUpgradeBlock(), 0);
         vm.expectRevert(DepositManager.UnauthorizedDepositor.selector);
         vm.prank(OUTSIDER);
@@ -405,20 +504,19 @@ contract UpgradeWatchTest is Fixture {
         assertEq(manager.exitedUpgradeBlock(), epoch);
 
         IReactive.LogRecord memory verdict = _verdict(v2, true, 9_000);
-        (logs,) = _react(verdict);
-        payload = _payload(logs[0]);
+        (payload,) = _react(verdict);
         _coolTargets();
         vm.expectRevert(bytes(""));
-        callbackProxy.deliver(address(manager), CALLBACK_GAS, payload, address(this));
+        callbackProxy.deliver(address(manager), CALLBACK_GAS, payload, address(reactive));
         assertEq(manager.reenteredUpgradeBlock(), 0);
         vm.expectRevert(DepositManager.UnauthorizedDepositor.selector);
         vm.prank(OUTSIDER);
-        manager.retryReentry(v2, epoch, verdict.block_number);
-        manager.retryReentry(v2, epoch, verdict.block_number + 1);
+        manager.retryReentry(v2, epoch, verdict.blockNumber);
+        manager.retryReentry(v2, epoch, verdict.blockNumber + 1);
         assertEq(manager.reenteredUpgradeBlock(), 0);
-        manager.retryReentry(v2, epoch, verdict.block_number);
+        manager.retryReentry(v2, epoch, verdict.blockNumber);
         callbackProxy.setOverhead(75_000);
-        _deliver(_payload(logs[0]));
+        _deliver(payload);
         manager.retryExit(v2, epoch);
         assertEq(_position(), AMOUNT);
         assertEq(manager.reenteredUpgradeBlock(), epoch);
@@ -426,10 +524,9 @@ contract UpgradeWatchTest is Fixture {
 
     function testNoopWithdrawalDoesNotCountAsExit() public {
         address noop = address(new NoopWithdrawal());
-        (Vm.Log[] memory logs,) = _react(_upgrade(noop));
-        bytes memory data = _payload(logs[0]);
+        (bytes memory payload,) = _react(_upgrade(noop));
         vm.expectRevert(DepositManager.IncompleteExit.selector);
-        callbackProxy.deliver(address(manager), CALLBACK_GAS, data, address(this));
+        callbackProxy.deliver(address(manager), CALLBACK_GAS, payload, address(reactive));
         assertEq(manager.exitedUpgradeBlock(), 0);
         assertEq(manager.depositedCredits(), AMOUNT);
         assertEq(credits.balanceOf(address(manager)), 0);
@@ -437,8 +534,8 @@ contract UpgradeWatchTest is Fixture {
 
     function testV3UnsafeLeavesCreditsOutside() public {
         _exit(v3);
-        (Vm.Log[] memory logs,) = _react(_verdict(v3, false, 2_000));
-        assertEq(logs.length, 0);
+        (bytes memory payload,) = _react(_verdict(v3, false, 2_000));
+        assertEq(payload.length, 0);
         assertEq(_position(), 0);
         assertEq(credits.balanceOf(address(manager)), AMOUNT);
     }
@@ -446,19 +543,19 @@ contract UpgradeWatchTest is Fixture {
     function testFalseSafeOnV3CannotReenterUnpinnedCode() public {
         _exit(v3);
         IReactive.LogRecord memory verdict = _verdict(v3, true, 10_000);
-        (Vm.Log[] memory logs,) = _react(verdict);
-        assertEq(logs.length, 1);
-        _deliver(_payload(logs[0]));
-        manager.retryReentry(v3, vault.lastUpgradeBlock(), verdict.block_number);
+        (bytes memory payload,) = _react(verdict);
+        assertGt(payload.length, 0);
+        _deliver(payload);
+        manager.retryReentry(v3, vault.lastUpgradeBlock(), verdict.blockNumber);
         assertEq(manager.reenteredUpgradeBlock(), 0);
         assertEq(credits.balanceOf(address(manager)), AMOUNT);
     }
 
     function testCodeHashPinRejectsChangedBytecode() public {
         _exit(v2);
-        (Vm.Log[] memory logs,) = _react(_verdict(v2, true, 9_000));
+        (bytes memory payload,) = _react(_verdict(v2, true, 9_000));
         vm.etch(v2, v1.code);
-        _deliver(_payload(logs[0]));
+        _deliver(payload);
         assertFalse(manager.isPinned(v2));
         assertEq(credits.balanceOf(address(manager)), AMOUNT);
     }
@@ -472,71 +569,81 @@ contract UpgradeWatchTest is Fixture {
         registry.submit(v2, epoch, true, 10_000, v2.codehash);
 
         IReactive.LogRecord memory verdict = _verdict(v2, false, 0);
-        verdict._contract = OUTSIDER;
+        verdict.contractAddress = OUTSIDER;
         verdict.data = abi.encode(true, uint16(10_000));
-        (Vm.Log[] memory logs,) = _react(verdict);
-        assertEq(logs.length, 0);
-        _deliver(_reenterData(v2, epoch, verdict.block_number));
+        bytes memory payload = _reactWithoutFilter(verdict);
+        assertEq(payload.length, 0);
+        _deliver(_reenterData(v2, epoch, verdict.blockNumber));
         assertEq(_position(), 0);
     }
 
     function testVerdictThresholdAndMalformedInputs() public {
         _exit(v2);
         IReactive.LogRecord memory verdict = _verdict(v2, true, 7_999);
-        (Vm.Log[] memory logs,) = _react(verdict);
-        assertEq(logs.length, 0);
-        _deliver(_reenterData(v2, vault.lastUpgradeBlock(), verdict.block_number));
+        bytes memory payload = _reactWithoutFilter(verdict);
+        assertEq(payload.length, 0);
+        _deliver(_reenterData(v2, vault.lastUpgradeBlock(), verdict.blockNumber));
         assertEq(_position(), 0);
         verdict.data = abi.encode(uint256(2), uint256(9_000));
-        (logs,) = _react(verdict);
-        assertEq(logs.length, 0);
+        payload = _reactWithoutFilter(verdict);
+        assertEq(payload.length, 0);
         verdict.data = abi.encode(uint256(1), uint256(65_536));
-        (logs,) = _react(verdict);
-        assertEq(logs.length, 0);
+        payload = _reactWithoutFilter(verdict);
+        assertEq(payload.length, 0);
         verdict.data = hex"01";
-        (logs,) = _react(verdict);
-        assertEq(logs.length, 0);
+        payload = _reactWithoutFilter(verdict);
+        assertEq(payload.length, 0);
     }
 
     function testMalformedAndUnrelatedUpgradeInputsAreIgnored() public {
         IReactive.LogRecord memory upgrade = _upgrade(v2);
-        upgrade.chain_id = 11155111;
-        (Vm.Log[] memory logs,) = _react(upgrade);
-        assertEq(logs.length, 0);
-        upgrade.chain_id = CHAIN;
-        upgrade._contract = OUTSIDER;
-        (logs,) = _react(upgrade);
-        assertEq(logs.length, 0);
-        upgrade._contract = address(vault);
-        upgrade.topic_1 = 1 << 160;
-        (logs,) = _react(upgrade);
-        assertEq(logs.length, 0);
-        upgrade.topic_1 = uint160(v2);
-        upgrade.block_number = START - 1;
-        (logs,) = _react(upgrade);
-        assertEq(logs.length, 0);
+        upgrade.chainId = 11155111;
+        bytes memory payload = _reactWithoutFilter(upgrade);
+        assertEq(payload.length, 0);
+        upgrade.chainId = CHAIN;
+        upgrade.contractAddress = OUTSIDER;
+        payload = _reactWithoutFilter(upgrade);
+        assertEq(payload.length, 0);
+        upgrade.contractAddress = address(vault);
+        upgrade.topic1 = 1 << 160;
+        payload = _reactWithoutFilter(upgrade);
+        assertEq(payload.length, 0);
+        upgrade.topic1 = uint160(v2);
+        upgrade.opCode = 1;
+        payload = _reactWithoutFilter(upgrade);
+        assertEq(payload.length, 0);
+        upgrade.opCode = 2;
+        upgrade.blockNumber = START - 1;
+        payload = _reactWithoutFilter(upgrade);
+        assertEq(payload.length, 0);
     }
 
-    function testReactiveNetworkInstanceCannotReact() public {
+    function testOnlySystemCanReact() public {
         IReactive.LogRecord memory upgrade = _upgrade(v2);
-        vm.expectRevert(bytes("VM only"));
-        network.react(upgrade);
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, OUTSIDER, SYSTEM));
+        vm.prank(OUTSIDER);
+        reactive.react(upgrade);
     }
 
-    function testCallbackChecksBothProxyAndRvmId() public {
+    function testCallbackChecksBothProxyAndReactiveSender() public {
         _upgrade(v2);
         uint256 epoch = vault.lastUpgradeBlock();
-        vm.expectRevert(bytes("Authorized sender only"));
+        bytes memory wrongProxy =
+            abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, OUTSIDER, CALLBACK_PROXY);
+        bytes memory wrongSender =
+            abi.encodeWithSelector(AbstractCallback.CallbackNotAuthorized.selector, OUTSIDER, address(reactive));
+
+        vm.expectRevert(wrongProxy);
         vm.prank(OUTSIDER);
-        manager.exit(address(this), v2, epoch);
-        vm.expectRevert(bytes("Authorized RVM ID only"));
-        vm.prank(address(callbackProxy));
+        manager.exit(address(reactive), v2, epoch);
+        vm.expectRevert(wrongSender);
+        vm.prank(CALLBACK_PROXY);
         manager.exit(OUTSIDER, v2, epoch);
-        vm.expectRevert(bytes("Authorized sender only"));
+        vm.expectRevert(wrongProxy);
         vm.prank(OUTSIDER);
-        manager.reenter(address(this), v2, epoch, vm.getBlockNumber());
-        vm.expectRevert(bytes("Authorized RVM ID only"));
-        vm.prank(address(callbackProxy));
+        manager.reenter(address(reactive), v2, epoch, vm.getBlockNumber());
+        vm.expectRevert(wrongSender);
+        vm.prank(CALLBACK_PROXY);
         manager.reenter(OUTSIDER, v2, epoch, vm.getBlockNumber());
         assertEq(_position(), AMOUNT);
     }
@@ -544,45 +651,45 @@ contract UpgradeWatchTest is Fixture {
     function testStaleCallbacksCannotReenterAfterABARollback() public {
         _exit(v2);
         IReactive.LogRecord memory verdict = _verdict(v2, true, 9_000);
-        (Vm.Log[] memory logs,) = _react(verdict);
-        bytes memory stale = _payload(logs[0]);
+        (bytes memory payload,) = _react(verdict);
+        bytes memory stale = payload;
         _exit(v3);
         _exit(v2);
         _deliver(stale);
         assertEq(_position(), 0);
-        (logs,) = _react(verdict);
-        assertEq(logs.length, 0);
+        (payload,) = _react(verdict);
+        assertEq(payload.length, 0);
         verdict = _verdict(v2, true, 9_000);
-        (logs,) = _react(verdict);
-        _deliver(_payload(logs[0]));
+        (payload,) = _react(verdict);
+        _deliver(payload);
         assertEq(_position(), AMOUNT);
     }
 
     function testOutOfOrderUpgradeAndVerdictFailClosed() public {
         IReactive.LogRecord memory previous = _upgrade(v2);
         IReactive.LogRecord memory current = _upgrade(v3);
-        (Vm.Log[] memory logs,) = _react(_verdict(v3, true, 10_000));
-        assertEq(logs.length, 0);
-        (logs,) = _react(current);
-        _deliver(_payload(logs[0]));
-        (logs,) = _react(previous);
-        assertEq(logs.length, 0);
+        (bytes memory payload,) = _react(_verdict(v3, true, 10_000));
+        assertEq(payload.length, 0);
+        (payload,) = _react(current);
+        _deliver(payload);
+        (payload,) = _react(previous);
+        assertEq(payload.length, 0);
         assertEq(credits.balanceOf(address(manager)), AMOUNT);
     }
 
     function testReentryRequiresMatchingExitAndRegistryRecord() public {
         IReactive.LogRecord memory upgrade = _upgrade(v2);
-        (Vm.Log[] memory logs,) = _react(upgrade);
-        bytes memory exitCall = _payload(logs[0]);
+        (bytes memory payload,) = _react(upgrade);
+        bytes memory exitCall = payload;
         IReactive.LogRecord memory verdict = _verdict(v2, true, 9_000);
-        bytes memory callData = _reenterData(v2, upgrade.block_number, verdict.block_number);
+        bytes memory callData = _reenterData(v2, upgrade.blockNumber, verdict.blockNumber);
         _deliver(callData);
         assertEq(manager.reenteredUpgradeBlock(), 0);
         _deliver(exitCall);
-        _deliver(_reenterData(v2, upgrade.block_number, verdict.block_number + 1));
+        _deliver(_reenterData(v2, upgrade.blockNumber, verdict.blockNumber + 1));
         assertEq(manager.reenteredUpgradeBlock(), 0);
         _deliver(callData);
-        assertEq(manager.reenteredUpgradeBlock(), upgrade.block_number);
+        assertEq(manager.reenteredUpgradeBlock(), upgrade.blockNumber);
     }
 
     function testRegistryRejectsEarlyStaleDuplicateAndBadHash() public {
@@ -630,30 +737,50 @@ contract UpgradeWatchTest is Fixture {
 
     function testReactiveDebtBlocksReactionUntilCovered() public {
         IReactive.LogRecord memory upgrade = _upgrade(v2);
-        system.setDebt(address(network), 3 wei);
+        system.setDebt(address(reactive), 5 wei);
         vm.expectRevert(MockBilling.OutstandingDebt.selector);
-        system.dispatch(address(network), reactVm, upgrade);
-        vm.deal(address(network), 2 wei);
-        vm.expectRevert(bytes("Insufficient funds"));
-        network.coverDebt();
-        vm.deal(address(network), 3 wei);
-        network.coverDebt();
-        assertEq(system.debt(address(network)), 0);
-        vm.recordLogs();
-        system.dispatch(address(network), reactVm, upgrade);
-        assertEq(vm.getRecordedLogs().length, 2);
+        system.dispatch(address(reactive), upgrade);
+        vm.expectRevert(UpgradeWatchReactive.UnauthorizedOwner.selector);
+        vm.prank(OUTSIDER);
+        reactive.coverDebt();
+        vm.deal(address(reactive), 2 wei);
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.InsufficientFunds.selector, 5 wei, 2 wei));
+        reactive.coverDebt();
+
+        system.depositTo{value: 2 wei}(address(reactive));
+        assertEq(system.debt(address(reactive)), 3 wei);
+        assertEq(system.reserves(address(reactive)), 0);
+        vm.deal(address(reactive), 3 wei);
+        reactive.coverDebt();
+        assertEq(system.debt(address(reactive)), 0);
+        system.depositTo{value: 2 wei}(address(reactive));
+        assertEq(system.reserves(address(reactive)), 2 wei);
+        assertEq(address(reactive).balance, 0);
+
+        system.dispatch(address(reactive), upgrade);
+        assertEq(system.requestCount(address(reactive)), 1);
     }
 
     function testCallbackDebtBlocksDeliveryUntilCovered() public {
-        (Vm.Log[] memory logs,) = _react(_upgrade(v2));
-        bytes memory data = _payload(logs[0]);
+        _react(_upgrade(v2));
         callbackProxy.setDebt(address(manager), 5 wei);
         vm.expectRevert(MockBilling.OutstandingDebt.selector);
-        callbackProxy.deliver(address(manager), CALLBACK_GAS, data, address(this));
-        vm.deal(address(manager), 5 wei + callbackProxy.DELIVERY_FEE());
+        callbackProxy.deliverRequest(system, address(reactive), 0);
+        vm.expectRevert(DepositManager.UnauthorizedDepositor.selector);
+        vm.prank(OUTSIDER);
+        manager.coverDebt();
+        vm.deal(address(manager), 5 wei);
         manager.coverDebt();
         assertEq(callbackProxy.debt(address(manager)), 0);
-        _deliver(data);
+        assertEq(address(manager).balance, 0);
+
+        uint256 funding = 3 wei + callbackProxy.DELIVERY_FEE();
+        callbackProxy.setDebt(address(manager), 3 wei);
+        callbackProxy.depositTo{value: funding}(address(manager));
+        assertEq(callbackProxy.debt(address(manager)), 0);
+        assertEq(callbackProxy.reserves(address(manager)), callbackProxy.DELIVERY_FEE());
+        _deliverRequest(0);
+        assertEq(callbackProxy.reserves(address(manager)), 0);
         assertEq(credits.balanceOf(address(manager)), AMOUNT);
     }
 }
@@ -664,18 +791,18 @@ contract LifecycleHandler is Test {
     DepositManager private immutable manager;
     UpgradeWatchReactive private immutable reactor;
     MockCallbackProxy private immutable callbackProxy;
-    address private immutable rvmId;
+    MockSystem private immutable system;
     address[3] private versions;
     bytes private priorExit;
     bytes private priorReentry;
 
-    constructor(DepositManager destination, UpgradeWatchReactive reactive, address[3] memory implementations) {
+    constructor(DepositManager destination, UpgradeWatchReactive reactive, MockSystem mockSystem, address[3] memory implementations) {
         vault = destination.vault();
         registry = destination.registry();
         manager = destination;
         reactor = reactive;
         callbackProxy = MockCallbackProxy(payable(0x476F44b11F5C942c58f4c8E3d0300E5710743585));
-        rvmId = msg.sender;
+        system = mockSystem;
         versions = implementations;
     }
 
@@ -686,11 +813,10 @@ contract LifecycleHandler is Test {
         vm.prank(vault.admin());
         vault.upgradeTo(implementation);
 
-        vm.recordLogs();
-        reactor.react(_log(address(vault), uint256(keccak256("Upgraded(address)")), implementation, ""));
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        assertEq(logs.length, 2);
-        priorExit = abi.decode(logs[0].data, (bytes));
+        uint256 index = system.requestCount(address(reactor));
+        system.dispatch(address(reactor), _log(address(vault), uint256(keccak256("Upgraded(address)")), implementation, ""));
+        assertEq(system.requestCount(address(reactor)), index + 1);
+        priorExit = system.requestAt(address(reactor), index).payload;
         if (deliver) _deliver(priorExit);
     }
 
@@ -708,8 +834,9 @@ contract LifecycleHandler is Test {
         vm.prank(registry.reviewer());
         registry.submit(implementation, epoch, safe, score, implementation.codehash);
 
-        vm.recordLogs();
-        reactor.react(
+        uint256 index = system.requestCount(address(reactor));
+        system.dispatch(
+            address(reactor),
             _log(
                 address(registry),
                 uint256(keccak256("Verdict(address,bool,uint16)")),
@@ -717,9 +844,8 @@ contract LifecycleHandler is Test {
                 abi.encode(safe, score)
             )
         );
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        if (logs.length > 0) {
-            priorReentry = abi.decode(logs[0].data, (bytes));
+        if (system.requestCount(address(reactor)) > index) {
+            priorReentry = system.requestAt(address(reactor), index).payload;
             if (deliver) _deliver(priorReentry);
         }
     }
@@ -729,7 +855,7 @@ contract LifecycleHandler is Test {
     }
 
     function _deliver(bytes memory payload) private {
-        callbackProxy.deliver(address(manager), 1_000_000, payload, rvmId);
+        callbackProxy.deliver(address(manager), 1_000_000, payload, address(reactor));
     }
 
     function _log(address emitter, uint256 topic, address implementation, bytes memory data)
@@ -737,11 +863,12 @@ contract LifecycleHandler is Test {
         view
         returns (IReactive.LogRecord memory log)
     {
-        log.chain_id = 84532;
-        log._contract = emitter;
-        log.topic_0 = topic;
-        log.topic_1 = uint160(implementation);
-        log.block_number = vm.getBlockNumber();
+        log.chainId = 84532;
+        log.contractAddress = emitter;
+        log.topic0 = topic;
+        log.topic1 = uint160(implementation);
+        log.blockNumber = vm.getBlockNumber();
+        log.opCode = 2;
         log.data = data;
     }
 }
@@ -749,7 +876,7 @@ contract LifecycleHandler is Test {
 contract UpgradeWatchInvariant is Fixture {
     function setUp() public override {
         super.setUp();
-        LifecycleHandler handler = new LifecycleHandler(manager, reactVm, [v1, v2, v3]);
+        LifecycleHandler handler = new LifecycleHandler(manager, reactive, system, [v1, v2, v3]);
         targetContract(address(handler));
     }
 

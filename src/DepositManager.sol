@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
-import {AbstractCallback} from "reactive-lib/abstract-base/AbstractCallback.sol";
+import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
+import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
 import {DemoCredits, VaultProxy, VaultV1} from "./Vault.sol";
 import {MIN_SAFE_SCORE, VerdictRegistry} from "./VerdictRegistry.sol";
 
@@ -32,15 +33,16 @@ contract DepositManager is AbstractCallback {
         VaultProxy proxy,
         DemoCredits demoCredits,
         VerdictRegistry verdicts,
-        address callbackProxy,
+        IPayable callbackProxy,
+        address reactive,
         address depositor,
         address approvedV2
-    ) payable AbstractCallback(callbackProxy) {
+    ) payable AbstractCallback(callbackProxy, reactive) {
         address initial = proxy.implementation();
         if (
-            callbackProxy == address(0) || depositor == address(0) || approvedV2 == address(0) || approvedV2 == initial
-                || approvedV2.code.length == 0 || initial.code.length == 0 || verdicts.vault() != proxy
-                || proxy.lastUpgradeBlock() != 0
+            address(callbackProxy) == address(0) || reactive == address(0) || depositor == address(0)
+                || approvedV2 == address(0) || approvedV2 == initial || approvedV2.code.length == 0
+                || initial.code.length == 0 || verdicts.vault() != proxy || proxy.lastUpgradeBlock() != 0
         ) revert InvalidSetup();
         vault = proxy;
         credits = demoCredits;
@@ -73,10 +75,15 @@ contract DepositManager is AbstractCallback {
             || (implementation == reviewedImplementation && implementation.codehash == reviewedCodeHash);
     }
 
-    function exit(address rvmId, address implementation, uint256 upgradeBlock)
+    function coverDebt() external {
+        if (msg.sender != owner) revert UnauthorizedDepositor();
+        _coverDebt();
+    }
+
+    function exit(address reactive, address implementation, uint256 upgradeBlock)
         external
-        authorizedSenderOnly
-        rvmIdOnly(rvmId)
+        onlyServiceProvider
+        onlyCallbackSender(reactive)
     {
         _exit(implementation, upgradeBlock);
     }
@@ -103,10 +110,10 @@ contract DepositManager is AbstractCallback {
         emit Exited(implementation, upgradeBlock, credits.balanceOf(address(this)), block.timestamp);
     }
 
-    function reenter(address rvmId, address implementation, uint256 upgradeBlock, uint256 verdictBlock)
+    function reenter(address reactive, address implementation, uint256 upgradeBlock, uint256 verdictBlock)
         external
-        authorizedSenderOnly
-        rvmIdOnly(rvmId)
+        onlyServiceProvider
+        onlyCallbackSender(reactive)
     {
         _reenter(implementation, upgradeBlock, verdictBlock);
     }

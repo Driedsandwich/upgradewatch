@@ -1,13 +1,16 @@
-import { createPublicClient, decodeFunctionData, http, isAddressEqual, parseAbi, parseAbiItem, parseEventLogs } from 'viem';
-import type { Hash, Hex } from 'viem';
-import { env, exited, message, reentered, registryAbi, upgraded, vaultAbi, verdictEvent } from './chain.ts';
+import { createPublicClient, http, isAddressEqual, parseAbiItem, parseEventLogs } from 'viem';
+import type { Hash } from 'viem';
+import { address, env, exited, message, reentered, registryAbi, upgraded, vaultAbi, verdictEvent } from './chain.ts';
 import type { Reader } from './chain.ts';
+import { threshold } from './model.ts';
 
-const callback = parseAbiItem('event Callback(uint256 indexed chainId, address indexed target, uint64 indexed gasLimit, bytes payload)');
-const destinationAbi = parseAbi([
-  'function exit(address rvmId, address implementation, uint256 upgradeBlock)',
-  'function reenter(address rvmId, address implementation, uint256 upgradeBlock, uint256 verdictBlock)',
-]);
+const exitRequest = parseAbiItem(
+  'event reviewRequested(address indexed implementation, uint256 indexed upgradeBlock, bytes32 indexed originTxHash)',
+);
+const reentryRequest = parseAbiItem(
+  'event ReentryRequested(address indexed implementation, uint256 indexed upgradeBlock, bytes32 indexed verdictTxHash, uint256 verdictBlock)',
+);
+const destination = parseAbiItem('function destination() view returns (address)');
 
 export async function measure(reader: Reader, upgradeHash: Hash) {
   const { client, vault, registry, manager } = reader;
@@ -59,34 +62,51 @@ export async function measure(reader: Reader, upgradeHash: Hash) {
       timestamp: block.timestamp, gasUsed: receipt.gasUsed, status: receipt.status };
   }
 
-  async function lasnaStage(name: string, method: 'exit' | 'reenter', hash: Hex) {
-    if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error(`Set ${name} to a transaction hash.`);
-    const lasna = createPublicClient({ transport: http(env('LASNA_RPC_URL'), { timeout: 10_000, retryCount: 0 }) });
-    if (await lasna.getChainId() !== 5318007) throw new Error('LASNA_RPC_URL must serve chain 5318007.');
-    const receipt = await lasna.getTransactionReceipt({ hash });
-    const events = parseEventLogs({ abi: [callback], logs: receipt.logs });
-    const matches = events.filter((event) => {
-      if (event.args.chainId !== 84532n || !isAddressEqual(event.args.target, manager)) return false;
-      try {
-        const data = decodeFunctionData({ abi: destinationAbi, data: event.args.payload });
-        return data.functionName === method && isAddressEqual(data.args[1], implementation) && data.args[2] === epoch
-          && (data.functionName === 'exit' || data.args[3] === recordedBlock);
-      } catch {
-        return false;
-      }
-    });
-    if (receipt.status !== 'success' || matches.length !== 1) {
-      throw new Error(`The receipt in ${name} has no matching callback request.`);
+  async function optionalReaction(name: string, sourceHash?: Hash, verdictBlock?: bigint) {
+    const hint = process.env[name] as Hash | undefined;
+    if (!hint && (!sourceHash || !process.env.LASNA_RPC_URL || !process.env.REACTIVE_ADDRESS)) {
+      return { stage: null, error: null };
     }
-    return { chainId: 5318007, transactionHash: hash, blockNumber: receipt.blockNumber,
-      gasUsed: receipt.gasUsed, eventEmitter: matches[0].address };
-  }
-
-  async function optionalReaction(name: string, method: 'exit' | 'reenter') {
-    const hash = process.env[name] as Hex | undefined;
-    if (!hash) return { stage: null, error: null };
     try {
-      return { stage: await lasnaStage(name, method, hash), error: null };
+      if (hint && !/^0x[0-9a-fA-F]{64}$/.test(hint)) throw new Error(`Set ${name} to a transaction hash.`);
+      if (!sourceHash) throw new Error(`No matching Base Sepolia event for ${name}.`);
+      const lasna = createPublicClient({ transport: http(env('LASNA_RPC_URL'), { timeout: 10_000, retryCount: 0 }) });
+      if (await lasna.getChainId() !== 5318007) throw new Error('LASNA_RPC_URL must serve chain 5318007.');
+      const reactive = address('REACTIVE_ADDRESS');
+      const hintedReceipt = hint ? await lasna.getTransactionReceipt({ hash: hint }) : undefined;
+      const start = hintedReceipt?.blockNumber ?? BigInt(env('REACTIVE_DEPLOYMENT_BLOCK'));
+      if (start < 0n) throw new Error('REACTIVE_DEPLOYMENT_BLOCK must be a nonnegative Lasna block number.');
+      const end = hintedReceipt?.blockNumber ?? await lasna.getBlockNumber();
+
+      for (let from = start; from <= end; from += 1_000n) {
+        const range = { address: reactive, fromBlock: from, toBlock: from + 999n < end ? from + 999n : end,
+          strict: true as const };
+        const logs = verdictBlock === undefined
+          ? await lasna.getLogs({ ...range, event: exitRequest,
+            args: { implementation, upgradeBlock: epoch, originTxHash: sourceHash } })
+          : (await lasna.getLogs({ ...range, event: reentryRequest,
+            args: { implementation, upgradeBlock: epoch, verdictTxHash: sourceHash } }))
+            .filter((log) => log.args.verdictBlock === verdictBlock);
+        const match = logs.find((log) => !log.removed && (!hint || log.transactionHash === hintedReceipt?.transactionHash));
+        if (!match?.transactionHash) continue;
+        const receipt = hintedReceipt ?? await lasna.getTransactionReceipt({ hash: match.transactionHash });
+        if (receipt.status !== 'success' || receipt.blockHash !== match.blockHash) {
+          throw new Error('The Lasna callback request could not be matched to a successful receipt.');
+        }
+        const [block, configuredManager] = await Promise.all([
+          lasna.getBlock({ blockHash: receipt.blockHash }),
+          lasna.readContract({
+            address: reactive, abi: [destination], functionName: 'destination', blockNumber: receipt.blockNumber,
+          }),
+        ]);
+        if (!isAddressEqual(configuredManager, manager)) {
+          throw new Error('The Lasna callback request targeted a different deposit manager.');
+        }
+        return { stage: { chainId: 5318007, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber,
+          timestamp: block.timestamp, gasUsed: receipt.gasUsed, eventEmitter: match.address }, error: null };
+      }
+      if (hint) throw new Error(`The receipt in ${name} has no matching Omni callback request.`);
+      return { stage: null, error: null };
     } catch (error) {
       return { stage: null, error: message(error) };
     }
@@ -94,7 +114,8 @@ export async function measure(reader: Reader, upgradeHash: Hash) {
 
   const [upgrade, exit, verdict, reentry, exitReaction, reentryReaction] = await Promise.all([
     baseStage(upgradeHash), baseStage(exitHash), baseStage(verdictHash), baseStage(reentryHash),
-    optionalReaction('EXIT_REACT_TX_HASH', 'exit'), optionalReaction('REENTER_REACT_TX_HASH', 'reenter'),
+    optionalReaction('EXIT_REACT_TX_HASH', upgradeHash),
+    optionalReaction('REENTER_REACT_TX_HASH', safe && score >= threshold ? verdictHash : undefined, recordedBlock),
   ]);
   return {
     vault, manager, registry, implementation, upgradeBlock: epoch,

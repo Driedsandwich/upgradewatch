@@ -7,5 +7,5 @@
     "unichainSepolia": { "chainId": 1301, "callbackProxy": "0x775c9B990ADe401060B78D0e98684eEf8d2466C1" }
   },
   "lreactFaucet": { "ethereumSepolia": "0x9b9BB25f1A81078C544C829c5EB7822d747Cf434", "baseSepolia": "0x2afaFD298b23b62760711756088F75B7409f5967", "rate": "1 ETH -> 100 lREACT, max 5 ETH per tx" },
-  "reactiveLib": { "repo": "Reactive-Network/reactive-lib", "tag": "v0.1.1", "note": "same commit pinned by Reactive-Network/reactive-smart-contract-demos (2026-10-07)" }
+  "reactiveLib": { "repo": "Reactive-Network/reactive-lib-omni", "tag": "v0.1.0" }
 }

@@ -48,7 +48,7 @@ export function env(name: string) {
   return value;
 }
 
-function address(name: string): Address {
+export function address(name: string): Address {
   try {
     const value = getAddress(env(name));
     if (value === zeroAddress) throw new Error();

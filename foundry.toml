@@ -3,7 +3,7 @@ fs_permissions = [{ access = "read", path = "./config" }]
 src = "src"
 test = "test"
 script = "script"
-solc_version = "0.8.28"
+solc_version = "0.8.29"
 optimizer = true
 optimizer_runs = 1
 via_ir = true
@@ -11,8 +11,8 @@ evm_version = "paris"
 cbor_metadata = false
 bytecode_hash = "none"
 remappings = [
-    "reactive-lib/=lib/reactive-lib/src/",
-    "forge-std/=lib/reactive-lib/lib/forge-std/src/"
+    "@reactive/src/=lib/reactive-lib-omni/src/",
+    "forge-std/=lib/reactive-lib-omni/lib/forge-std/src/"
 ]
 
 [invariant]
