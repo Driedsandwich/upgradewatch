@@ -6,6 +6,7 @@ try {
   const [command, hash, ...extra] = process.argv.slice(2);
   if (command === '--help' && !hash) {
     console.log('Usage: upgradewatch status | upgradewatch measure UPGRADE_TX_HASH');
+    console.log('measure reads Base Sepolia receipts and events. Lasna reaction receipts are optional.');
   } else if (command === 'status' && !hash) {
     console.log(json(await (await openReader()).status()));
   } else if (command === 'measure' && /^0x[0-9a-fA-F]{64}$/.test(hash ?? '') && !extra.length) {

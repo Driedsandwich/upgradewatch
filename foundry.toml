@@ -3,7 +3,7 @@ fs_permissions = [{ access = "read", path = "./config" }]
 src = "src"
 test = "test"
 script = "script"
-solc = ".tmp/solc-0.8.28"
+solc_version = "0.8.28"
 optimizer = true
 optimizer_runs = 1
 via_ir = true

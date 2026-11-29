@@ -35,7 +35,7 @@ contract DepositManager is AbstractCallback {
         address callbackProxy,
         address depositor,
         address approvedV2
-    ) AbstractCallback(callbackProxy) {
+    ) payable AbstractCallback(callbackProxy) {
         address initial = proxy.implementation();
         if (
             callbackProxy == address(0) || depositor == address(0) || approvedV2 == address(0) || approvedV2 == initial
@@ -78,6 +78,15 @@ contract DepositManager is AbstractCallback {
         authorizedSenderOnly
         rvmIdOnly(rvmId)
     {
+        _exit(implementation, upgradeBlock);
+    }
+
+    function retryExit(address implementation, uint256 upgradeBlock) external {
+        if (msg.sender != owner) revert UnauthorizedDepositor();
+        _exit(implementation, upgradeBlock);
+    }
+
+    function _exit(address implementation, uint256 upgradeBlock) private {
         if (upgradeBlock <= exitedUpgradeBlock || !_isCurrent(implementation, upgradeBlock)) {
             return;
         }
@@ -89,7 +98,7 @@ contract DepositManager is AbstractCallback {
             VaultV1(address(vault)).withdrawAll();
             if (credits.balanceOf(address(this)) < balanceBefore + expected) revert IncompleteExit();
         }
-        // Only the authenticated callback proxy can emit a destination lifecycle event.
+        // Callback and depositor recovery share the same exit checks.
         // forge-lint: disable-next-line(reentrancy-events)
         emit Exited(implementation, upgradeBlock, credits.balanceOf(address(this)), block.timestamp);
     }
@@ -99,6 +108,15 @@ contract DepositManager is AbstractCallback {
         authorizedSenderOnly
         rvmIdOnly(rvmId)
     {
+        _reenter(implementation, upgradeBlock, verdictBlock);
+    }
+
+    function retryReentry(address implementation, uint256 upgradeBlock, uint256 verdictBlock) external {
+        if (msg.sender != owner) revert UnauthorizedDepositor();
+        _reenter(implementation, upgradeBlock, verdictBlock);
+    }
+
+    function _reenter(address implementation, uint256 upgradeBlock, uint256 verdictBlock) private {
         if (
             upgradeBlock != exitedUpgradeBlock || upgradeBlock <= reenteredUpgradeBlock
                 || !_isCurrent(implementation, upgradeBlock) || !isPinned(implementation)

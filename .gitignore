@@ -7,4 +7,5 @@ lib/
 node_modules/
 out/
 .tmp/
+.tools/
 __pycache__/

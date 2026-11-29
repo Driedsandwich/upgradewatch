@@ -46,6 +46,7 @@ contract DeployBase is TestnetDeployment {
         address admin = vm.envAddress("UPGRADE_ADMIN_ADDRESS");
         address reviewer = vm.envAddress("REVIEWER_ADDRESS");
         if (admin == reviewer || admin == depositor || reviewer == depositor) revert SharedRoleKey();
+        uint256 funding = vm.envOr("BASE_CALLBACK_TOPUP_WEI", uint256(0));
 
         vm.startBroadcast(key);
         credits = new DemoCredits(depositor, 1_000);
@@ -54,7 +55,7 @@ contract DeployBase is TestnetDeployment {
         v3 = new VaultV3(credits);
         vault = new VaultProxy(address(v1), admin);
         registry = new VerdictRegistry(vault, reviewer);
-        manager = new DepositManager(vault, credits, registry, callbackProxy, depositor, address(v2));
+        manager = new DepositManager{value: funding}(vault, credits, registry, callbackProxy, depositor, address(v2));
         vm.stopBroadcast();
     }
 }
@@ -69,9 +70,10 @@ contract DeployReactive is TestnetDeployment {
         address registry = vm.envAddress("VERDICT_REGISTRY_ADDRESS");
         address manager = vm.envAddress("DEPOSIT_MANAGER_ADDRESS");
         uint256 firstWatchedBlock = vm.envUint("FIRST_WATCHED_BLOCK");
+        uint256 funding = vm.envOr("LASNA_TOPUP_WEI", uint256(0));
 
         vm.startBroadcast(key);
-        reactive = new UpgradeWatchReactive(vault, registry, manager, firstWatchedBlock);
+        reactive = new UpgradeWatchReactive{value: funding}(vault, registry, manager, firstWatchedBlock);
         vm.stopBroadcast();
     }
 }

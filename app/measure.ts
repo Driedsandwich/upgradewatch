@@ -1,6 +1,6 @@
 import { createPublicClient, decodeFunctionData, http, isAddressEqual, parseAbi, parseAbiItem, parseEventLogs } from 'viem';
 import type { Hash, Hex } from 'viem';
-import { env, exited, reentered, registryAbi, upgraded, vaultAbi, verdictEvent } from './chain.ts';
+import { env, exited, message, reentered, registryAbi, upgraded, vaultAbi, verdictEvent } from './chain.ts';
 import type { Reader } from './chain.ts';
 
 const callback = parseAbiItem('event Callback(uint256 indexed chainId, address indexed target, uint64 indexed gasLimit, bytes payload)');
@@ -59,9 +59,7 @@ export async function measure(reader: Reader, upgradeHash: Hash) {
       timestamp: block.timestamp, gasUsed: receipt.gasUsed, status: receipt.status };
   }
 
-  async function lasnaStage(name: string, method: 'exit' | 'reenter') {
-    const hash = process.env[name] as Hex | undefined;
-    if (!hash) return null;
+  async function lasnaStage(name: string, method: 'exit' | 'reenter', hash: Hex) {
     if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error(`Set ${name} to a transaction hash.`);
     const lasna = createPublicClient({ transport: http(env('LASNA_RPC_URL'), { timeout: 10_000, retryCount: 0 }) });
     if (await lasna.getChainId() !== 5318007) throw new Error('LASNA_RPC_URL must serve chain 5318007.');
@@ -84,15 +82,25 @@ export async function measure(reader: Reader, upgradeHash: Hash) {
       gasUsed: receipt.gasUsed, eventEmitter: matches[0].address };
   }
 
+  async function optionalReaction(name: string, method: 'exit' | 'reenter') {
+    const hash = process.env[name] as Hex | undefined;
+    if (!hash) return { stage: null, error: null };
+    try {
+      return { stage: await lasnaStage(name, method, hash), error: null };
+    } catch (error) {
+      return { stage: null, error: message(error) };
+    }
+  }
+
   const [upgrade, exit, verdict, reentry, exitReaction, reentryReaction] = await Promise.all([
     baseStage(upgradeHash), baseStage(exitHash), baseStage(verdictHash), baseStage(reentryHash),
-    lasnaStage('EXIT_REACT_TX_HASH', 'exit'), lasnaStage('REENTER_REACT_TX_HASH', 'reenter'),
+    optionalReaction('EXIT_REACT_TX_HASH', 'exit'), optionalReaction('REENTER_REACT_TX_HASH', 'reenter'),
   ]);
   return {
     vault, manager, registry, implementation, upgradeBlock: epoch,
-    upgrade, exitReaction, exit,
+    upgrade, exitReaction: exitReaction.stage, exitReactionError: exitReaction.error, exit,
     verdict: verdict ? { ...verdict, safe, score, codeHash } : null,
-    reentryReaction, reentry,
+    reentryReaction: reentryReaction.stage, reentryReactionError: reentryReaction.error, reentry,
     upgradeToExitSeconds: upgrade && exit ? exit.timestamp - upgrade.timestamp : null,
     verdictToReentrySeconds: verdict && reentry ? reentry.timestamp - verdict.timestamp : null,
     upgradeToReentrySeconds: upgrade && reentry ? reentry.timestamp - upgrade.timestamp : null,

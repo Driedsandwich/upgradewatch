@@ -138,6 +138,15 @@ test('CLI, MCP tools and reviewer dry run read the same upgrade from a loopback 
   assert.equal(report.upgradeToReentrySeconds, '3');
   assert.equal(report.exit.gasUsed, '48879');
   assert.equal(report.exitReaction, null);
+  assert.equal(report.exitReactionError, null);
+
+  const fallback = JSON.parse((await run(process.execPath, ['bin/upgradewatch', 'measure', transactionHash], {
+    env: { ...env, EXIT_REACT_TX_HASH: transactionHash, LASNA_RPC_URL: env.BASE_SEPOLIA_RPC_URL },
+  })).stdout);
+  assert.equal(fallback.exitReaction, null);
+  assert.match(fallback.exitReactionError, /5318007/);
+  assert.deepEqual(fallback.exit, report.exit);
+  assert.deepEqual(fallback.reentry, report.reentry);
 
   const dry = JSON.parse((await run(process.execPath, ['app/reviewer.ts', '--dry-run'], { env })).stdout);
   assert.deepEqual(dry.explanation, cli.explanation);

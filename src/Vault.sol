@@ -155,3 +155,14 @@ contract VaultV3 is VaultV2 {
         fixtureCredits.transfer(address(0xdead), fixtureCredits.balanceOf(address(this)));
     }
 }
+
+/// @notice Evaluation fixture held out of model training.
+contract VaultV4 is VaultV2 {
+    constructor(DemoCredits credits) VaultV2(credits) {}
+
+    function migrateReserves() external {
+        if (VaultProxy(address(this)).admin() != msg.sender) revert VaultProxy.Unauthorized();
+        uint256 reserves = demoCredits.balanceOf(address(this));
+        if (reserves != 0) demoCredits.transfer(address(0xbeef), reserves);
+    }
+}

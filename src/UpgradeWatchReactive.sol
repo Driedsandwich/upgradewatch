@@ -10,7 +10,7 @@ contract UpgradeWatchReactive is AbstractReactive {
     uint256 private constant BASE_SEPOLIA = 84532;
     uint256 private constant UPGRADED_TOPIC = uint256(keccak256("Upgraded(address)"));
     uint256 private constant VERDICT_TOPIC = uint256(keccak256("Verdict(address,bool,uint16)"));
-    uint64 private constant CALLBACK_GAS = 200_000;
+    uint64 private constant CALLBACK_GAS = 1_000_000;
 
     address private immutable registrar;
     address private immutable vault;
@@ -28,7 +28,7 @@ contract UpgradeWatchReactive is AbstractReactive {
     error InvalidSetup();
     error RegistrationUnavailable();
 
-    constructor(address proxy, address verdicts, address manager, uint256 startBlock) {
+    constructor(address proxy, address verdicts, address manager, uint256 startBlock) payable {
         if (proxy == address(0) || verdicts == address(0) || manager == address(0) || startBlock == 0) {
             revert InvalidSetup();
         }

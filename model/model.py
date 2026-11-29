@@ -9,30 +9,68 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 SELECTORS = json.loads((HERE / "selectors.json").read_text())
 RISK_OPCODES = {"SELFDESTRUCT": 0xFF, "DELEGATECALL": 0xF4, "CALL": 0xF1}
+OUTFLOW_PATTERNS = ["pattern.fixedTokenRecipient", "pattern.callerCheckBeforeBalanceTransfer"]
 THRESHOLD = 8000
 FEATURES = (
     [f"opcode.0x{n:02x}.frequency" for n in range(256)]
     + [f"count.{name}" for name in RISK_OPCODES]
     + [f"selector.{signature}" for signature in SELECTORS.values()]
+    + OUTFLOW_PATTERNS
 )
+
+
+def outflow_patterns(instructions):
+    fixed_recipient = caller_checked_balance_transfer = False
+    for i, instruction in enumerate(instructions):
+        # Look for ERC-20 transfer(address,uint256) calldata setup and a nearby CALL.
+        if instruction != (0x63, "a9059cbb"):
+            continue
+        after = instructions[i + 1:i + 25]
+        call = next((j for j, (op, _) in enumerate(after) if op == 0xF1), None)
+        if call is None:
+            continue
+        for j in range(call - 5):
+            _, recipient = after[j + 1]
+            fixed_recipient |= (
+                after[j][0] == 0x52 and 2 <= len(recipient) <= 40 and int(recipient, 16) != 0
+                and after[j + 2] == (0x60, "04") and 0x80 <= after[j + 3][0] <= 0x8F
+                and after[j + 4][0] == 0x01 and after[j + 5][0] == 0x52
+            )
+        before = instructions[max(0, i - 128):i]
+        ops = [op for op, _ in before]
+        for j, item in enumerate(before):
+            if item != (0x63, "70a08231") or 0xFA not in ops[j + 1:j + 41]:
+                continue
+            caller_checked_balance_transfer |= any(
+                op == 0x33 and ops[k + 1] in (0x03, 0x14) and 0x57 in ops[k + 2:k + 6]
+                and 0xFA in ops[max(0, k - 32):k]
+                for k, op in enumerate(ops[:j])
+            )
+    return [int(fixed_recipient), int(caller_checked_balance_transfer)]
 
 
 def extract(code):
     counts = np.zeros(256, dtype=np.int64)
     selectors = set()
+    instructions = []
     offset = 0
     while offset < len(code):
         opcode = code[offset]
         counts[opcode] += 1
-        if opcode == 0x63 and offset + 5 <= len(code):
-            selectors.add("0x" + code[offset + 1:offset + 5].hex())
-        offset += 1 + (opcode - 0x5F if 0x60 <= opcode <= 0x7F else 0)
+        width = opcode - 0x5F if 0x60 <= opcode <= 0x7F else 0
+        end = offset + 1 + width
+        operand = code[offset + 1:end].hex() if end <= len(code) else ""
+        instructions.append((opcode, operand))
+        if opcode == 0x63 and operand:
+            selectors.add("0x" + operand)
+        offset = end
 
     explicit = {name: int(counts[opcode]) for name, opcode in RISK_OPCODES.items()}
     vector = np.concatenate([
         counts / max(1, int(counts.sum())),
         [min(count, 8) / 8 for count in explicit.values()],
         [int(selector in selectors) for selector in SELECTORS],
+        outflow_patterns(instructions),
     ])
     return vector, explicit, sorted(selectors)
 
@@ -69,7 +107,7 @@ def evaluate(code, weights):
 
 def load_weights(path=HERE / "weights.json"):
     weights = json.loads(path.read_text())
-    if weights["schema"] != 1 or weights["threshold"] != THRESHOLD or len(weights["w1"]) != len(FEATURES):
+    if weights["schema"] != 2 or weights["threshold"] != THRESHOLD or len(weights["w1"]) != len(FEATURES):
         raise ValueError("Unsupported weights")
     return weights
 

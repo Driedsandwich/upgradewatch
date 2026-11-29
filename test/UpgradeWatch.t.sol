@@ -5,14 +5,17 @@ import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {console2} from "forge-std/console2.sol";
 import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
+import {IPayer} from "reactive-lib/interfaces/IPayer.sol";
 import {DepositManager} from "../src/DepositManager.sol";
 import {DemoCredits, VaultProxy, VaultV1, VaultV2, VaultV3} from "../src/Vault.sol";
 import {VerdictRegistry} from "../src/VerdictRegistry.sol";
 import {UpgradeWatchReactive} from "../src/UpgradeWatchReactive.sol";
 
-// The pinned forge-std predates this Forge 1.10 cheatcode.
+// The pinned forge-std predates these cheatcode names.
 interface VmGas {
     function cool(address account) external;
+    function snapshotState() external returns (uint256);
+    function revertToState(uint256 snapshotId) external returns (bool);
 }
 
 abstract contract MockBilling {
@@ -60,23 +63,35 @@ contract MockSystem is MockBilling {
 }
 
 contract MockCallbackProxy is MockBilling {
+    uint256 public constant DELIVERY_FEE = 1 wei;
+    uint64 public overhead;
+    uint256 public feesCollected;
+
+    function setOverhead(uint64 fixedOverhead) external {
+        overhead = fixedOverhead;
+    }
+
     function deliver(address destination, uint64 gasLimit, bytes memory payload, address rvmId)
         external
         returns (uint256 used)
     {
         _requirePaid(destination);
-        require(gasLimit >= 100_000 && payload.length >= 36, "invalid callback");
+        require(gasLimit > overhead && payload.length >= 36, "invalid callback");
+        uint256 forwarded = gasLimit - overhead;
         assembly ("memory-safe") {
             mstore(add(payload, 36), rvmId)
         }
         uint256 beforeCall = gasleft();
-        (bool ok, bytes memory result) = destination.call{gas: gasLimit}(payload);
+        (bool ok, bytes memory result) = destination.call{gas: forwarded}(payload);
         used = beforeCall - gasleft();
         if (!ok) {
             assembly ("memory-safe") {
                 revert(add(result, 32), mload(result))
             }
         }
+        debt[destination] = DELIVERY_FEE;
+        IPayer(payable(destination)).pay(DELIVERY_FEE);
+        feesCollected += DELIVERY_FEE;
     }
 }
 
@@ -87,7 +102,7 @@ contract NoopWithdrawal {
 abstract contract Fixture is Test {
     VmGas internal constant GAS_VM = VmGas(address(uint160(uint256(keccak256("hevm cheat code")))));
     uint256 internal constant CHAIN = 84532;
-    uint64 internal constant CALLBACK_GAS = 200_000;
+    uint64 internal constant CALLBACK_GAS = 1_000_000;
     address internal constant SERVICE = 0x0000000000000000000000000000000000fffFfF;
     address internal constant CALLBACK_PROXY = 0x476F44b11F5C942c58f4c8E3d0300E5710743585;
     address internal constant ADMIN = address(0xA11CE);
@@ -123,7 +138,9 @@ abstract contract Fixture is Test {
         registry = new VerdictRegistry(vault, REVIEWER);
         vm.etch(CALLBACK_PROXY, address(new MockCallbackProxy()).code);
         callbackProxy = MockCallbackProxy(payable(CALLBACK_PROXY));
-        manager = new DepositManager(vault, credits, registry, address(callbackProxy), address(this), v2);
+        callbackProxy.setOverhead(75_000);
+        manager =
+            new DepositManager{value: 1 ether}(vault, credits, registry, address(callbackProxy), address(this), v2);
         reactVm = new UpgradeWatchReactive(address(vault), address(registry), address(manager), START);
         vm.etch(SERVICE, address(new MockSystem()).code);
         system = MockSystem(payable(SERVICE));
@@ -199,12 +216,16 @@ abstract contract Fixture is Test {
     }
 
     function _deliver(bytes memory payload) internal returns (uint256) {
+        _coolTargets();
+        return callbackProxy.deliver(address(manager), CALLBACK_GAS, payload, address(this));
+    }
+
+    function _coolTargets() internal {
         GAS_VM.cool(vault.implementation());
         GAS_VM.cool(address(manager));
         GAS_VM.cool(address(vault));
         GAS_VM.cool(address(credits));
         GAS_VM.cool(address(registry));
-        return callbackProxy.deliver(address(manager), CALLBACK_GAS, payload, address(this));
     }
 
     function _exit(address implementation) internal returns (uint256) {
@@ -323,6 +344,10 @@ contract UpgradeWatchTest is Fixture {
         assertEq(credits.balanceOf(address(manager)), 0);
         assertEq(manager.reenteredUpgradeBlock(), upgrade.block_number);
         assertEq(credits.allowance(address(manager), address(vault)), 0);
+        assertEq(callbackProxy.feesCollected(), 2 * callbackProxy.DELIVERY_FEE());
+        assertEq(address(callbackProxy).balance, callbackProxy.feesCollected());
+        assertEq(address(manager).balance, 1 ether - callbackProxy.feesCollected());
+        assertEq(callbackProxy.debt(address(manager)), 0);
 
         console2.log("Gas: react(Upgraded) external call", upgradeGas);
         console2.log("Gas: exit callback target call", exitGas);
@@ -334,6 +359,69 @@ contract UpgradeWatchTest is Fixture {
         assertEq(_position(), AMOUNT);
         (logs,) = _react(verdict);
         assertEq(logs.length, 0);
+    }
+
+    function testCallbackOverheadBreaksOldReentryBudget() public {
+        _exit(v2);
+        uint256 epoch = vault.lastUpgradeBlock();
+        (Vm.Log[] memory logs,) = _react(_verdict(v2, true, 9_000));
+        bytes memory payload = _payload(logs[0]);
+
+        callbackProxy.setOverhead(75_000);
+        _coolTargets();
+        vm.expectRevert(bytes(""));
+        callbackProxy.deliver(address(manager), 200_000, payload, address(this));
+        assertEq(manager.reenteredUpgradeBlock(), 0);
+        assertEq(credits.balanceOf(address(manager)), AMOUNT);
+        assertEq(callbackProxy.feesCollected(), callbackProxy.DELIVERY_FEE());
+
+        uint256 snapshot = GAS_VM.snapshotState();
+        callbackProxy.setOverhead(0);
+        _coolTargets();
+        callbackProxy.deliver(address(manager), 200_000, payload, address(this));
+        assertEq(manager.reenteredUpgradeBlock(), epoch);
+        assertTrue(GAS_VM.revertToState(snapshot));
+
+        _deliver(payload);
+        assertEq(manager.reenteredUpgradeBlock(), epoch);
+        assertEq(_position(), AMOUNT);
+    }
+
+    function testOnlyDepositorCanRecoverMissedExitAndReentry() public {
+        (Vm.Log[] memory logs,) = _react(_upgrade(v2));
+        uint256 epoch = vault.lastUpgradeBlock();
+        bytes memory payload = _payload(logs[0]);
+        callbackProxy.setOverhead(950_000);
+        _coolTargets();
+        vm.expectRevert(bytes(""));
+        callbackProxy.deliver(address(manager), CALLBACK_GAS, payload, address(this));
+        assertEq(manager.exitedUpgradeBlock(), 0);
+        vm.expectRevert(DepositManager.UnauthorizedDepositor.selector);
+        vm.prank(OUTSIDER);
+        manager.retryExit(v2, epoch);
+        manager.retryExit(v2, epoch - 1);
+        assertEq(manager.exitedUpgradeBlock(), 0);
+        manager.retryExit(v2, epoch);
+        assertEq(manager.exitedUpgradeBlock(), epoch);
+
+        IReactive.LogRecord memory verdict = _verdict(v2, true, 9_000);
+        (logs,) = _react(verdict);
+        payload = _payload(logs[0]);
+        _coolTargets();
+        vm.expectRevert(bytes(""));
+        callbackProxy.deliver(address(manager), CALLBACK_GAS, payload, address(this));
+        assertEq(manager.reenteredUpgradeBlock(), 0);
+        vm.expectRevert(DepositManager.UnauthorizedDepositor.selector);
+        vm.prank(OUTSIDER);
+        manager.retryReentry(v2, epoch, verdict.block_number);
+        manager.retryReentry(v2, epoch, verdict.block_number + 1);
+        assertEq(manager.reenteredUpgradeBlock(), 0);
+        manager.retryReentry(v2, epoch, verdict.block_number);
+        callbackProxy.setOverhead(75_000);
+        _deliver(_payload(logs[0]));
+        manager.retryExit(v2, epoch);
+        assertEq(_position(), AMOUNT);
+        assertEq(manager.reenteredUpgradeBlock(), epoch);
     }
 
     function testNoopWithdrawalDoesNotCountAsExit() public {
@@ -357,9 +445,11 @@ contract UpgradeWatchTest is Fixture {
 
     function testFalseSafeOnV3CannotReenterUnpinnedCode() public {
         _exit(v3);
-        (Vm.Log[] memory logs,) = _react(_verdict(v3, true, 10_000));
+        IReactive.LogRecord memory verdict = _verdict(v3, true, 10_000);
+        (Vm.Log[] memory logs,) = _react(verdict);
         assertEq(logs.length, 1);
         _deliver(_payload(logs[0]));
+        manager.retryReentry(v3, vault.lastUpgradeBlock(), verdict.block_number);
         assertEq(manager.reenteredUpgradeBlock(), 0);
         assertEq(credits.balanceOf(address(manager)), AMOUNT);
     }
@@ -560,7 +650,7 @@ contract UpgradeWatchTest is Fixture {
         callbackProxy.setDebt(address(manager), 5 wei);
         vm.expectRevert(MockBilling.OutstandingDebt.selector);
         callbackProxy.deliver(address(manager), CALLBACK_GAS, data, address(this));
-        vm.deal(address(manager), 5 wei);
+        vm.deal(address(manager), 5 wei + callbackProxy.DELIVERY_FEE());
         manager.coverDebt();
         assertEq(callbackProxy.debt(address(manager)), 0);
         _deliver(data);
@@ -639,7 +729,7 @@ contract LifecycleHandler is Test {
     }
 
     function _deliver(bytes memory payload) private {
-        callbackProxy.deliver(address(manager), 200_000, payload, rvmId);
+        callbackProxy.deliver(address(manager), 1_000_000, payload, rvmId);
     }
 
     function _log(address emitter, uint256 topic, address implementation, bytes memory data)
