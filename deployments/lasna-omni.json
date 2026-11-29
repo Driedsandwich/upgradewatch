@@ -1,0 +1,69 @@
+{
+  "settings": {
+    "baseSepolia": {
+      "chainId": 84532,
+      "callbackProxy": "0x476F44b11F5C942c58f4c8E3d0300E5710743585"
+    },
+    "lasna": {
+      "chainId": 5318007,
+      "systemContract": "0x8888888888888888888888888888888888888888"
+    },
+    "roles": {
+      "deployer": "0x4e518f0df5449c77c927d0229d86fbf824b1aec7",
+      "upgradeAdmin": "0x1bbae88f1d11b9fd5828d912f7ffd26653f2af0a",
+      "reviewer": "0x9d32c36fcff0e35819b71febfdb6e5891d3c32a5"
+    },
+    "fundingWei": {
+      "baseSepolia": "400000000000000",
+      "lasna": "150000000000000000"
+    }
+  },
+  "contracts": {
+    "credits": {
+      "address": "0x62afe36b41FEb9025D28fAFeD46f8bDaca26d71D",
+      "blockNumber": 65242287
+    },
+    "vaultV1": {
+      "address": "0xd4De22958aeF7e6dfF70794885919073f8CeE169",
+      "blockNumber": 65242296
+    },
+    "vaultV2": {
+      "address": "0xb1F22f6C1Fb14F073eB11D3548DfdD834ee7F61E",
+      "blockNumber": 65242306
+    },
+    "vaultV3": {
+      "address": "0xc4b6df3f6CbFC558F5ee228088F0Ea0025E46060",
+      "blockNumber": 65242316
+    },
+    "vault": {
+      "address": "0x4FC2520F80833D04AF7b5128EaEfb185C548c399",
+      "blockNumber": 65242326
+    },
+    "verdictRegistry": {
+      "address": "0x298aA521732ff401AF99e4002545dE4E1d065F76",
+      "blockNumber": 65242336
+    },
+    "reactive": {
+      "address": "0xA3a734AFE197cC97E3C705430dE63F319c087b8B",
+      "blockNumber": 9549549
+    },
+    "depositManager": {
+      "address": "0xd79A8D0a6A10b2F00722c8935a63F4fD5E9838CA",
+      "blockNumber": 65242381
+    }
+  },
+  "transactions": {
+    "credits": "0x1fb3cb23a29ca130ee1c430d10614cd4f5fee4f06ad85e5fb8fa8cf2e7630f6e",
+    "vaultV1": "0xbfd482e40dc6f06be5fb4f4df2ad3308ee043aca2b5857b6cd8351259fd6b737",
+    "vaultV2": "0xd6e28834e07ac52cb3394dd81884143051eb7849376e60a3f5d9fa3f507e4109",
+    "vaultV3": "0x3a3889ab699b5a27dcb095e646a4b994e786fab6bd0ecd50fe927007aafafb59",
+    "vault": "0x79cf0582a64ecdbe7c9152490f0ebb6a8479a07c0631f3fe5df4c7546c5a2f7b",
+    "verdictRegistry": "0x1223b03cb2343059e3e0102f43b5c7d3d6221a62a02d202138b6e848ef256a20",
+    "reactive": "0x7bb453f0dc054cdc49cb95a26dc2cb3b00b41d8227e2db64b18c4205fff531d7",
+    "depositManager": "0xaf68872a41b832c1fe48e033ec6335dfeb6d132a3f0cc80789f1342fa613161a",
+    "setDestination": "0x8b5f6a5c84b0d0386c6a18f3a10f5361dbddebf9840b10f6d1ed881971d546b1",
+    "fundReactive": "0x08ee5db4dbcdba85cdcadafed723fef6b7abb122965f052667c6219f1346c3c2",
+    "fundCallback": "0x5b1e7426fff01cafecc05cc62b91feab3e58c946202f2b7a6c7c010513d6e1c6"
+  },
+  "firstWatchedBlock": 65242327
+}

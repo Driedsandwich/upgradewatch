@@ -1,0 +1,63 @@
+{
+  "vault": "0x4FC2520F80833D04AF7b5128EaEfb185C548c399",
+  "manager": "0xd79A8D0a6A10b2F00722c8935a63F4fD5E9838CA",
+  "registry": "0x298aA521732ff401AF99e4002545dE4E1d065F76",
+  "implementation": "0xb1F22f6C1Fb14F073eB11D3548DfdD834ee7F61E",
+  "upgradeBlock": "65242783",
+  "upgrade": {
+    "chainId": 84532,
+    "transactionHash": "0x898853d9bfbf1be0564de0b859dfbabceb13b634ca3328e6be15d72cd3dbba0c",
+    "blockNumber": "65242783",
+    "timestamp": "1795970425",
+    "gasUsed": "52742",
+    "status": "success"
+  },
+  "exitReaction": {
+    "chainId": 5318007,
+    "transactionHash": "0xb9c35705b1e3d44847017fd9eda1ef9c74d4d5df8c39aa073fc487dedc8c8e32",
+    "blockNumber": "9549628",
+    "timestamp": "1795970425",
+    "gasUsed": "99435",
+    "eventEmitter": "0xa3a734afe197cc97e3c705430de63f319c087b8b"
+  },
+  "exitReactionError": null,
+  "exit": {
+    "chainId": 84532,
+    "transactionHash": "0xa57203fab9c17a0f7e9a02fc7310a358af0e4201d7e60574a239e2c531f1fcd4",
+    "blockNumber": "65242791",
+    "timestamp": "1795970427",
+    "gasUsed": "129004",
+    "status": "success"
+  },
+  "verdict": {
+    "chainId": 84532,
+    "transactionHash": "0xcc4f426771bdf25e66cf88bc8c6a10983bfb9734c0e11008435dd9a856e17a8c",
+    "blockNumber": "65243479",
+    "timestamp": "1795970564",
+    "gasUsed": "102297",
+    "status": "success",
+    "safe": true,
+    "score": 9994,
+    "codeHash": "0xb92653bb7e0836baf643607b59e72c0e70c21832a1980863a1d8979d22db39de"
+  },
+  "reentryReaction": {
+    "chainId": 5318007,
+    "transactionHash": "0x70ee63e87049d00825335d46326cdace645dee41235e0d0e0242b452b7889b4a",
+    "blockNumber": "9549755",
+    "timestamp": "1795970564",
+    "gasUsed": "83893",
+    "eventEmitter": "0xa3a734afe197cc97e3c705430de63f319c087b8b"
+  },
+  "reentryReactionError": null,
+  "reentry": {
+    "chainId": 84532,
+    "transactionHash": "0x9a31609fe54824a3eaa1dcac20cf7aade8f56346fd888cdb964cb547626d1e9e",
+    "blockNumber": "65243486",
+    "timestamp": "1795970566",
+    "gasUsed": "189619",
+    "status": "success"
+  },
+  "upgradeToExitSeconds": "2",
+  "verdictToReentrySeconds": "2",
+  "upgradeToReentrySeconds": "141"
+}

@@ -1,0 +1,49 @@
+{
+  "vault": "0x4FC2520F80833D04AF7b5128EaEfb185C548c399",
+  "manager": "0xd79A8D0a6A10b2F00722c8935a63F4fD5E9838CA",
+  "registry": "0x298aA521732ff401AF99e4002545dE4E1d065F76",
+  "implementation": "0xc4b6df3f6CbFC558F5ee228088F0Ea0025E46060",
+  "upgradeBlock": "65243655",
+  "upgrade": {
+    "chainId": 84532,
+    "transactionHash": "0x496d0a4d157789103b04d52cd878254885f95e8121319c1892325708e21d35b0",
+    "blockNumber": "65243655",
+    "timestamp": "1795970599",
+    "gasUsed": "35630",
+    "status": "success"
+  },
+  "exitReaction": {
+    "chainId": 5318007,
+    "transactionHash": "0x14ef542465c14ae9dbee48035f8d468b3e0bef5ab56e30385c09cbef3ffcdf05",
+    "blockNumber": "9549787",
+    "timestamp": "1795970598",
+    "gasUsed": "82323",
+    "eventEmitter": "0xa3a734afe197cc97e3c705430de63f319c087b8b"
+  },
+  "exitReactionError": null,
+  "exit": {
+    "chainId": 84532,
+    "transactionHash": "0x648717e0ca96bdfbcac245fe2209fe8d6e3e47565fbffeadaafdfaaaaae04d13",
+    "blockNumber": "65243659",
+    "timestamp": "1795970600",
+    "gasUsed": "111892",
+    "status": "success"
+  },
+  "verdict": {
+    "chainId": 84532,
+    "transactionHash": "0x997f97d084faa0e33ce80a43a42281cd9d90c4db98170faa6e0c69335d3c0861",
+    "blockNumber": "65243672",
+    "timestamp": "1795970603",
+    "gasUsed": "102249",
+    "status": "success",
+    "safe": false,
+    "score": 0,
+    "codeHash": "0x7970e5402dbfca05a74a0cf1db2a22854096ebe6fa33aa36aa9296db9324ce7a"
+  },
+  "reentryReaction": null,
+  "reentryReactionError": null,
+  "reentry": null,
+  "upgradeToExitSeconds": "1",
+  "verdictToReentrySeconds": null,
+  "upgradeToReentrySeconds": null
+}
