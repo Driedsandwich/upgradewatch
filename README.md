@@ -2,6 +2,29 @@
 
 UpgradeWatch watches the ERC-1967 vault proxy that holds a depositor's position. When the vault emits `Upgraded(address)`, a Reactive subscription requests an exit to a separate deposit manager. A small local neural network then scores the new implementation's runtime bytecode. A qualifying score triggers a second Reactive callback. The manager re-deposits only after a matching exit, an authenticated verdict, and a match against a pinned implementation address and code hash. The demonstration uses purpose-built credits on Base Sepolia and a Reactive contract on Lasna.
 
+## Testnet run
+
+Two upgrades of the demo vault proxy on 2026-11-29 UTC, on Base Sepolia and Reactive Lasna. Run 1 upgraded to the harmless V2: Lasna requested the exit, the credits left the vault for the deposit manager, the reviewer wrote a safe verdict, and a second Lasna reaction returned the credits. Run 2 upgraded to the drain-path V3: the exit ran, the reviewer wrote an unsafe verdict with score 0, and the credits stayed in the manager with no re-entry. In run 1 the exit was observed before the reviewer was started. Block timestamps put the exit 2 s after the V2 upgrade and the re-entry 2 s after the verdict; the V3 exit came 1 s after the upgrade. The run 1 re-entry came 141 s after the upgrade (`upgradeToReentrySeconds`).
+
+| Run | Step | Chain | Transaction |
+| --- | --- | --- | --- |
+| 1 (V2) | Proxy upgraded to V2 | Base Sepolia | `0x898853d9…ba0c` |
+| 1 (V2) | Reaction to `Upgraded`, exit requested | Lasna | `0xb9c35705…8e32` |
+| 1 (V2) | Exit callback | Base Sepolia | `0xa57203fa…fcd4` |
+| 1 (V2) | Reviewer verdict, safe, score 9,994 | Base Sepolia | `0xcc4f4267…7a8c` |
+| 1 (V2) | Reaction to `Verdict`, re-entry requested | Lasna | `0x70ee63e8…9b4a` |
+| 1 (V2) | Re-entry callback | Base Sepolia | `0x9a31609f…1e9e` |
+| 2 (V3) | Proxy upgraded to V3 | Base Sepolia | `0x496d0a4d…35b0` |
+| 2 (V3) | Reaction to `Upgraded`, exit requested | Lasna | `0x14ef5424…df05` |
+| 2 (V3) | Exit callback | Base Sepolia | `0x648717e0…4d13` |
+| 2 (V3) | Reviewer verdict, unsafe, score 0 (no re-entry) | Base Sepolia | `0x997f97d0…0861` |
+
+Receipt gas from the measure files: Lasna exit reaction 99,435 (V2) and 82,323 (V3), Base Sepolia exit callback 129,004 (V2) and 111,892 (V3), re-entry callback 189,619 (V2). One run each, so no distribution is claimed, and this is a test-credit demonstration, not an audit.
+
+Records: [`deployments/DEMO_RUN_2026-11-30.md`](deployments/DEMO_RUN_2026-11-30.md) (contract addresses and full hashes), [`deployments/measure_0x898853d9.json`](deployments/measure_0x898853d9.json) (V2 run), [`deployments/measure_0x496d0a4d.json`](deployments/measure_0x496d0a4d.json) (V3 run) and [`deployments/lasna-omni.json`](deployments/lasna-omni.json) (deployment transactions).
+
+Demo video: https://youtu.be/LlJ9ZJMhG5A
+
 ## Why Reactive
 
 The security-sensitive signal is the proxy's upgrade event. A scheduled job discovers changes on its next poll, and a keeper or external bot needs its own trigger, a live process, and authority to move the position. Here, Lasna subscribes to two exact event filters and issues both authenticated callbacks through the Reactive transport. The reviewer can be offline while the first reaction requests exit. Its only on-chain role is submitting a verdict to the registry. The network's event delivery and callback billing are still dependencies.
@@ -75,7 +98,7 @@ The Omni dependency is tag `v0.1.0`, commit `3ade0dcf1d27e67e5783ef807e73a1b9e0c
 | Reentry callback target call | 142,913 |
 | Reactive deployment with subscriptions and estimated intrinsic gas | 892,410 |
 
-`testHappyPathV2AndGas` measures the external calls. The reaction figures include the mock system's callback request storage costs. The callback target figures stop before fee collection. `testReactiveDeploymentUnderLocalGasBudget` measures creation with both subscriptions and estimates intrinsic transaction gas from the creation input. Public-testnet receipt gas is unmeasured. The Node tests check TypeScript/Python parity, CLI, receipt measurement, MCP and the reviewer dry run against local fixtures.
+`testHappyPathV2AndGas` measures the external calls. The reaction figures include the mock system's callback request storage costs. The callback target figures stop before fee collection. `testReactiveDeploymentUnderLocalGasBudget` measures creation with both subscriptions and estimates intrinsic transaction gas from the creation input. Public-testnet receipt gas for one run of each upgrade is in `deployments/measure_0x898853d9.json` and `deployments/measure_0x496d0a4d.json`; testnet creation gas is not recorded. The Node tests check TypeScript/Python parity, CLI, receipt measurement, MCP and the reviewer dry run against local fixtures.
 
 ### Model
 
@@ -170,7 +193,7 @@ The seed and upgrade commands use the Base Sepolia Forge script and accept `--sk
    bin/upgradewatch measure "$UPGRADE_TX_HASH"
    ```
 
-For submission, publish the repository, list the Base Sepolia and Lasna deployment addresses, and link the upgrade, Reactive reaction, destination callback and verdict transactions for both demonstrations. Record a video under three minutes covering the initial position, V2 exit and reentry, V3 exit and unsafe verdict, and the explanation from `upgradewatch status`. Live deployment, transaction links, network latency and the video still require a testnet run with the operator's keys.
+For submission, publish the repository, list the Base Sepolia and Lasna deployment addresses, and link the upgrade, Reactive reaction, destination callback and verdict transactions for both demonstrations. Record a video under three minutes covering the initial position, V2 exit and reentry, V3 exit and unsafe verdict, and the explanation from `upgradewatch status`. The testnet run recorded under Testnet run above provides the deployment, the transaction links and timing for one run of each upgrade, and the demo video is linked there. A latency distribution over repeated runs is not recorded.
 
 ### Recover a missed delivery
 
