@@ -10,6 +10,12 @@ fail() { echo "$*" >&2; exit 1; }
 : "${UPGRADE_ADMIN_ADDRESS:?Set UPGRADE_ADMIN_ADDRESS}"
 : "${REVIEWER_ADDRESS:?Set REVIEWER_ADDRESS}"
 
+# Lasna accepted creations using 1,760,347 and 1,968,493 gas on 2026-11-29 (UTC).
+# Leave headroom above both observations. The 900,000 cap applies to react execution.
+reactive_creation_gas_limit=${REACTIVE_CREATION_GAS_LIMIT-2500000}
+[[ "$reactive_creation_gas_limit" =~ ^[1-9][0-9]*$ ]] \
+  || fail 'REACTIVE_CREATION_GAS_LIMIT must be a positive integer.'
+
 for tool in forge cast jq; do
   command -v "$tool" >/dev/null || fail "$tool is required."
 done
@@ -97,7 +103,7 @@ create_contract() {
   local output address tx receipt block
   local options=(--broadcast --json --rpc-url "$rpc" --private-key "$DEPLOYER_PRIVATE_KEY")
   if [[ "$name" == reactive ]]; then
-    options+=(--legacy --gas-price 100gwei --gas-limit 900000)
+    options+=(--legacy --gas-price 100gwei --gas-limit "$reactive_creation_gas_limit")
   fi
   output=$(forge create "$contract" "${options[@]}" --constructor-args "$@")
   address=$(jq -er '.deployedTo | select(test("^0x[0-9a-fA-F]{40}$"))' <<< "$output")
