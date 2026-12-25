@@ -98,7 +98,7 @@ The Omni dependency is tag `v0.1.0`, commit `3ade0dcf1d27e67e5783ef807e73a1b9e0c
 | Reentry callback target call | 142,913 |
 | Reactive deployment with subscriptions and estimated intrinsic gas | 892,410 |
 
-`testHappyPathV2AndGas` measures the external calls. The reaction figures include the mock system's callback request storage costs. The callback target figures stop before fee collection. `testReactiveDeploymentUnderLocalGasBudget` measures creation with both subscriptions and estimates intrinsic transaction gas from the creation input. Public-testnet receipt gas for one run of each upgrade is in `deployments/measure_0x898853d9.json` and `deployments/measure_0x496d0a4d.json`; testnet creation gas is not recorded. The Node tests check TypeScript/Python parity, CLI, receipt measurement, MCP and the reviewer dry run against local fixtures.
+`testHappyPathV2AndGas` measures the external calls. The reaction figures include the mock system's callback request storage costs. The callback target figures stop before fee collection. `testReactiveDeploymentUnderLocalGasBudget` measures creation with both subscriptions and estimates intrinsic transaction gas from the creation input. The local creation figure of 892,410 gas is below the two Lasna creation figures of 1,760,347 and 1,968,493 gas from 2026-11-29 (UTC), documented in `test/UpgradeWatch.t.sol`. Public-testnet receipt gas for one run of each upgrade is in `deployments/measure_0x898853d9.json` and `deployments/measure_0x496d0a4d.json`. The Node tests check TypeScript/Python parity, CLI, receipt measurement, MCP and the reviewer dry run against local fixtures.
 
 ### Model
 
@@ -126,7 +126,9 @@ Set the variables in `config/env.sample` in your shell. Use three distinct accou
 | Vault upgrade admin | `UPGRADE_ADMIN_ADDRESS`, `UPGRADE_PRIVATE_KEY` | Base Sepolia ETH |
 | Reviewer | `REVIEWER_ADDRESS`, `REVIEWER_PRIVATE_KEY` | Base Sepolia ETH |
 
-1. Set `BASE_SEPOLIA_RPC_URL` and `LASNA_RPC_URL`. The script requires Forge, Cast and `jq`. If you use the compiler from the build instructions, export `FOUNDRY_SOLC="$PWD/.tools/solc-0.8.29"`. Optionally set `BASE_CALLBACK_TOPUP_WEI` and `LASNA_TOPUP_WEI` to positive integer amounts in wei. They default to 0.01 Base Sepolia ETH and 0.1 lREACT. The deployer also needs funds for transaction gas. Before your first run, rename the committed `deployments/lasna-omni.json` (the record of the run above); the script stops if that file holds different accounts or funding amounts.
+1. Set `BASE_SEPOLIA_RPC_URL` and `LASNA_RPC_URL`. The script requires Forge, Cast and `jq`. If you use the compiler from the build instructions, export `FOUNDRY_SOLC="$PWD/.tools/solc-0.8.29"`. Optionally set `BASE_CALLBACK_TOPUP_WEI` and `LASNA_TOPUP_WEI` to positive integer amounts in wei. They default to 0.01 Base Sepolia ETH and 0.1 lREACT. The deployer also needs Base Sepolia ETH for transaction gas. Before your first run, rename the committed `deployments/lasna-omni.json` (the record of the run above). The script stops if that file holds different accounts or funding amounts.
+
+   Budget 0.25 lREACT for the default Lasna creation limit (`2,500,000 × 100 gwei = 250,000,000,000,000,000 wei`), plus the Lasna top-up and gas for the remaining Lasna transactions. To override the creation limit, set `REACTIVE_CREATION_GAS_LIMIT` to a positive integer and budget `limit × 100 gwei` for creation. `python3 test/deploy_omni_test.py` (Python 3.11 or newer) runs the script against local stand-ins for Forge and Cast and sends nothing.
 
    ```sh
    script/deploy-omni.sh
