@@ -67,7 +67,7 @@ Each callback requests a 1,000,000 gas ceiling. The delivery transport subtracts
 
 ## Build and test
 
-The local measurements use Forge 1.7.1 and Solidity 0.8.29. The app uses Node.js 22.18 or newer and Python with NumPy for model training and parity tests. `forge build` and `forge test -vv` select Solidity 0.8.29 from `foundry.toml`. On machines with a read-only home directory, put the compiler in the ignored `.tools` directory and pass its path with `--use`.
+The local measurements use Forge 1.7.1 and Solidity 0.8.29. The app uses Node.js 22.18 or newer and Python with NumPy for model training and parity tests. `forge build` and `forge test -vv` select Solidity 0.8.29 from `foundry.toml`. On machines with a read-only home directory, put the compiler in the ignored `.tools` directory and pass its path with `--use`. The block below downloads the Linux x86-64 compiler; on other systems, skip the `curl`, `printf ... | sha256sum` and `chmod` lines and drop `--offline --use ...` from the two `forge` commands.
 
 ```sh
 mkdir -p .tmp .tools
@@ -126,7 +126,7 @@ Set the variables in `config/env.sample` in your shell. Use three distinct accou
 | Vault upgrade admin | `UPGRADE_ADMIN_ADDRESS`, `UPGRADE_PRIVATE_KEY` | Base Sepolia ETH |
 | Reviewer | `REVIEWER_ADDRESS`, `REVIEWER_PRIVATE_KEY` | Base Sepolia ETH |
 
-1. Set `BASE_SEPOLIA_RPC_URL` and `LASNA_RPC_URL`. The script requires Forge, Cast and `jq`. If you use the compiler from the build instructions, export `FOUNDRY_SOLC="$PWD/.tools/solc-0.8.29"`. Optionally set `BASE_CALLBACK_TOPUP_WEI` and `LASNA_TOPUP_WEI` to positive integer amounts in wei. They default to 0.01 Base Sepolia ETH and 0.1 lREACT. The deployer also needs funds for transaction gas.
+1. Set `BASE_SEPOLIA_RPC_URL` and `LASNA_RPC_URL`. The script requires Forge, Cast and `jq`. If you use the compiler from the build instructions, export `FOUNDRY_SOLC="$PWD/.tools/solc-0.8.29"`. Optionally set `BASE_CALLBACK_TOPUP_WEI` and `LASNA_TOPUP_WEI` to positive integer amounts in wei. They default to 0.01 Base Sepolia ETH and 0.1 lREACT. The deployer also needs funds for transaction gas. Before your first run, rename the committed `deployments/lasna-omni.json` (the record of the run above); the script stops if that file holds different accounts or funding amounts.
 
    ```sh
    script/deploy-omni.sh
@@ -172,7 +172,7 @@ The seed and upgrade commands use the Base Sepolia Forge script and accept `--sk
 ## Run the demo and capture evidence
 
 1. Check the initial position with `bin/upgradewatch status`. To demonstrate that exit is independent of the reviewer, leave the reviewer stopped for the first upgrade until the exit arrives.
-2. Set `NEXT_IMPLEMENTATION` to V2 and send the upgrade. Save the upgrade transaction hash. Observe the exit while the reviewer is stopped, then start the reviewer. The V2 verdict should lead to the reentry callback and restore the vault position.
+2. Set `NEXT_IMPLEMENTATION` to the V2 address (`.contracts.vaultV2.address` in `deployments/lasna-omni.json`; V3 is `.contracts.vaultV3.address`) and send the upgrade. Save the upgrade transaction hash. Observe the exit while the reviewer is stopped, then start the reviewer. The V2 verdict should lead to the reentry callback and restore the vault position.
 
    ```sh
    script/broadcast.sh upgrade
@@ -193,7 +193,7 @@ The seed and upgrade commands use the Base Sepolia Forge script and accept `--sk
    bin/upgradewatch measure "$UPGRADE_TX_HASH"
    ```
 
-For submission, publish the repository, list the Base Sepolia and Lasna deployment addresses, and link the upgrade, Reactive reaction, destination callback and verdict transactions for both demonstrations. Record a video under three minutes covering the initial position, V2 exit and reentry, V3 exit and unsafe verdict, and the explanation from `upgradewatch status`. The testnet run recorded under Testnet run above provides the deployment, the transaction links and timing for one run of each upgrade, and the demo video is linked there. A latency distribution over repeated runs is not recorded.
+The testnet run recorded under Testnet run above provides the deployment, the transaction hashes and timing for one run of each upgrade, and the demo video is linked there. A latency distribution over repeated runs is not recorded.
 
 ### Recover a missed delivery
 
